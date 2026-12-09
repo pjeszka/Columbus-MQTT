@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Activity, ChevronRight, CircleAlert, Clock3, Code2, Copy, FolderTree, Layers3,
-  Network, Plus, Power, Radio, Search, Send, Server, Settings2, X,
+  Monitor, Moon, Network, Plus, Power, Radio, Search, Send, Server, Settings2, Sun, X,
 } from '@lucide/vue'
 import TopicNode from './TopicNode.vue'
 
@@ -30,6 +30,61 @@ const editing = ref('')
 const confirmDelete = ref(false)
 const profile = ref(null)
 const formDialog = ref(null)
+const colorPreference = window.matchMedia('(prefers-color-scheme: dark)')
+const mobileLayout = window.matchMedia('(max-width: 740px)')
+const themeOptions = { system: Monitor, light: Sun, dark: Moon }
+const theme = ref('system')
+try {
+  const saved = localStorage.getItem('columbus-theme')
+  if (Object.hasOwn(themeOptions, saved)) theme.value = saved
+} catch { /* The system setting works when storage is unavailable. */ }
+
+function applyTheme() {
+  const isDark = theme.value === 'dark' || (theme.value === 'system' && colorPreference.matches)
+  document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
+  document.querySelector('meta[name="theme-color"]').content = isDark ? '#14211c' : '#fbfdfb'
+}
+
+applyTheme()
+watch(theme, (value) => {
+  applyTheme()
+  try {
+    localStorage.setItem('columbus-theme', value)
+  } catch { /* The current theme still applies. */ }
+})
+onMounted(() => colorPreference.addEventListener('change', applyTheme))
+onUnmounted(() => colorPreference.removeEventListener('change', applyTheme))
+
+const browseOpen = ref(false)
+const mobilePanel = ref('payload')
+const topicHeading = ref(null)
+const payloadHeading = ref(null)
+
+function toggleBrowse() {
+  browseOpen.value = !browseOpen.value
+  if (browseOpen.value) window.scrollTo({ top: 0 })
+}
+
+async function chooseTopic(path) {
+  selectTopic(path)
+  if (mobileLayout.matches) {
+    browseOpen.value = false
+    mobilePanel.value = 'payload'
+    await nextTick()
+    topicHeading.value?.focus({ preventScroll: true })
+    window.scrollTo({ top: 0 })
+  }
+}
+
+async function inspectMessage(id) {
+  picked.value = picked.value === id ? null : id
+  mobilePanel.value = 'payload'
+  if (mobileLayout.matches) {
+    await nextTick()
+    payloadHeading.value?.focus({ preventScroll: true })
+  }
+}
+
 let timer
 let snapshotRequest = 0
 let historyRequest = 0
@@ -348,12 +403,24 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
     </div>
     <div class="top-actions">
       <span class="live-count"><i :class="{ live: connected }"></i>{{ connected }} connected</span>
-      <button type="button" class="button primary" @click="openSettings()"><Plus :size="17" /> Add broker</button>
+      <label class="theme-control" title="Color theme">
+        <component :is="themeOptions[theme]" :size="17" aria-hidden="true" />
+        <select v-model="theme" aria-label="Color theme">
+          <option value="system">System theme</option>
+          <option value="light">Light theme</option>
+          <option value="dark">Dark theme</option>
+        </select>
+      </label>
+      <button type="button" class="button secondary browse-toggle" aria-controls="broker-navigation"
+        :aria-expanded="browseOpen" @click="toggleBrowse"><FolderTree :size="17" /> Browse</button>
+      <button type="button" class="button primary add-broker" aria-label="Add broker" @click="openSettings()">
+        <Plus :size="19" /><span>Add broker</span>
+      </button>
     </div>
   </header>
 
   <div class="workspace">
-    <aside class="sidebar" aria-label="Brokers and topics">
+    <aside id="broker-navigation" class="sidebar" :class="{ 'browse-open': browseOpen }" aria-label="Brokers and topics">
       <section class="broker-section">
         <div class="side-heading"><Server :size="17" /><h2>Brokers</h2><span class="side-count">{{ brokers.length }}</span></div>
         <div v-if="!brokers.length" class="side-empty">{{ initialized ? 'Add a broker to get started.' : 'Loading connections…' }}</div>
@@ -374,7 +441,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
         <div v-if="!tree.length" class="side-empty">{{ query ? 'No topics match your filter.' : 'Topics appear as messages arrive.' }}</div>
         <ul v-else class="tree">
           <TopicNode v-for="node in tree" :key="node.path" :node="node" :selected="topicPath"
-            :closed="closed" :filtering="Boolean(query)" @select="selectTopic" @toggle="toggle" />
+            :closed="closed" :filtering="Boolean(query)" @select="chooseTopic" @toggle="toggle" />
         </ul>
       </section>
     </aside>
@@ -392,7 +459,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
         <div class="topic-header">
           <div class="topic-identity">
             <div class="topic-icon"><Radio :size="23" /></div>
-            <div class="topic-title"><h2>{{ topicName }}</h2><p>{{ topicPath || `Subscribed filter: ${active.filter}` }}</p></div>
+            <div class="topic-title"><h2 ref="topicHeading" tabindex="-1">{{ topicName }}</h2><p>{{ topicPath || `Subscribed filter: ${active.filter}` }}</p></div>
           </div>
           <div class="topic-actions">
             <span class="status-tag" :class="active.status.phase"><i></i>{{ phaseLabel[active.status.phase] }}</span>
@@ -416,12 +483,16 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
             <div class="heading-label"><Activity :size="19" /><h3>Messages</h3></div>
             <span v-if="topicPath" class="message-count">{{ history.length }} recent</span>
           </div>
-          <div v-if="history.length" class="message-grid">
+          <div v-if="history.length" class="message-switch" role="group" aria-label="Message view">
+            <button type="button" :aria-pressed="mobilePanel === 'payload'" @click="mobilePanel = 'payload'">Payload</button>
+            <button type="button" :aria-pressed="mobilePanel === 'history'" @click="mobilePanel = 'history'">History</button>
+          </div>
+          <div v-if="history.length" class="message-grid" :data-panel="mobilePanel">
             <div class="history-list" aria-label="Recent messages">
               <div class="history-heading"><span>Received</span><span>Payload</span><span>QoS</span></div>
               <button v-for="message in history" :key="message.id" type="button" class="message-row"
                 :aria-pressed="currentMessage?.id === message.id"
-                @click="picked = picked === message.id ? null : message.id">
+                @click="inspectMessage(message.id)">
                 <time :datetime="message.received_at" :title="new Date(message.received_at).toLocaleString()">{{ timestamp(message.received_at) }}</time>
                 <span>{{ summary(message) }}</span>
                 <small>{{ message.qos }}</small>
@@ -429,7 +500,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
             </div>
             <div class="inspector">
               <div class="inspector-heading">
-                <div class="heading-label"><Code2 :size="16" /><h4>Payload</h4><span class="format-tag">{{ format.label }}</span></div>
+                <div class="heading-label"><Code2 :size="16" /><h4 ref="payloadHeading" tabindex="-1">Payload</h4><span class="format-tag">{{ format.label }}</span></div>
                 <div class="inspect-actions">
                   <button v-if="format.label === 'JSON'" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
@@ -444,7 +515,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
               </div>
             </div>
           </div>
-          <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Select a topic in the sidebar to inspect its messages.' }}</span></div>
+          <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Browse topics to inspect their messages.' }}</span></div>
         </section>
 
         <section class="card publish-card">
