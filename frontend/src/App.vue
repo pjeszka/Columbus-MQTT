@@ -1,0 +1,506 @@
+<script setup>
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  Activity, ChevronRight, CircleAlert, Clock3, Code2, Copy, FolderTree, Layers3,
+  Network, Plus, Power, Radio, Search, Send, Server, Settings2, X,
+} from '@lucide/vue'
+import TopicNode from './TopicNode.vue'
+
+const brokers = ref([])
+const initialized = ref(false)
+const apiError = ref('')
+const activeId = ref('')
+const topicPath = ref('')
+const filterText = ref('')
+const closed = ref(new Set())
+const history = ref([])
+const picked = ref(null)
+const raw = ref(false)
+const copyStatus = ref('')
+const composerTopic = ref('')
+const payload = ref('')
+const qos = ref(0)
+const retain = ref(false)
+const publishNotice = ref('')
+const publishError = ref(false)
+const sending = ref(false)
+const busy = ref(false)
+const editError = ref('')
+const editing = ref('')
+const confirmDelete = ref(false)
+const profile = ref(null)
+const formDialog = ref(null)
+let timer
+let snapshotRequest = 0
+let historyRequest = 0
+
+const active = computed(() => brokers.value.find(broker => broker.id === activeId.value))
+const connected = computed(() => brokers.value.filter(broker => broker.status.phase === 'connected').length)
+const selectedTopic = computed(() => active.value?.topics.find(topic => topic.path === topicPath.value))
+const pathParts = computed(() => topicPath.value ? topicPath.value.split('/') : [])
+const topicName = computed(() => pathParts.value.at(-1) || (topicPath.value ? '(empty level)' : 'Topic explorer'))
+const currentMessage = computed(() => history.value.find(message => message.id === picked.value) ?? history.value[0])
+const query = computed(() => filterText.value.trim().toLowerCase())
+
+const tree = computed(() => {
+  const root = { children: [] }
+  for (const topic of active.value?.topics ?? []) {
+    if (query.value && !topic.path.toLowerCase().includes(query.value)) continue
+    const parts = topic.path.split('/')
+    let parent = root
+    for (let index = 0; index < parts.length; index += 1) {
+      const label = parts[index]
+      const path = parts.slice(0, index + 1).join('/')
+      let child = parent.children.find(node => node.label === label)
+      if (!child) {
+        child = { label, path, children: [] }
+        parent.children.push(child)
+      }
+      if (index === parts.length - 1) child.topic = topic
+      parent = child
+    }
+  }
+  return root.children
+})
+
+const format = computed(() => {
+  const message = currentMessage.value
+  if (!message) return { text: '', label: '' }
+  if (message.encoding === 'base64') return { text: message.payload, label: 'Base64' }
+  if (!message.truncated && /^[\s]*[\[{]/.test(message.payload)) {
+    try {
+      return {
+        text: raw.value ? message.payload : JSON.stringify(JSON.parse(message.payload), null, 2),
+        label: 'JSON',
+      }
+    } catch { /* Plain-text payload starting with a bracket. */ }
+  }
+  return { text: message.payload, label: 'Text' }
+})
+
+const phaseLabel = {
+  connected: 'Connected',
+  connecting: 'Connecting',
+  disconnected: 'Disconnected',
+  retrying: 'Retrying',
+  rejected: 'Subscription rejected',
+}
+
+function address(broker) {
+  const host = broker.host.includes(':') ? `[${broker.host}]` : broker.host
+  return `${host}:${broker.port}`
+}
+
+function timestamp(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  return `${date.toLocaleTimeString('en-GB')}.${String(date.getMilliseconds()).padStart(3, '0')}`
+}
+
+function summary(message) {
+  if (message.encoding === 'base64') return 'Binary payload'
+  if (!message.payload) return 'Empty payload'
+  return message.payload.replace(/\s+/g, ' ')
+}
+
+async function request(path, method = 'GET', body) {
+  const response = await fetch(`/api${path}`, {
+    method,
+    headers: method === 'GET' ? {} : {
+      'X-Columbus-Request': 'workspace',
+      'Content-Type': 'application/json',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(6000),
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => null)
+    throw new Error(data?.error ?? `Request failed (${response.status})`)
+  }
+  if (response.status === 204 || response.status === 202) return null
+  return response.json()
+}
+
+async function refreshSnapshot() {
+  const sequence = ++snapshotRequest
+  try {
+    const snapshot = await request('/brokers')
+    if (sequence !== snapshotRequest) return
+    brokers.value = snapshot.brokers
+    initialized.value = true
+    apiError.value = ''
+    if (!active.value) {
+      selectBroker(brokers.value.find(broker => broker.status.phase === 'connected')?.id ?? brokers.value[0]?.id ?? '')
+    }
+    if (!topicPath.value && active.value?.topics.length) {
+      const demoTopic = active.value.name === 'Local Mosquitto'
+        ? active.value.topics.find(topic => topic.path === 'campus/greenhouse/temperature')
+        : null
+      selectTopic(demoTopic?.path ?? active.value.topics[0].path)
+    }
+  } catch (error) {
+    if (sequence === snapshotRequest) apiError.value = error.message
+  }
+}
+
+async function refreshHistory() {
+  const id = activeId.value
+  const topic = topicPath.value
+  const sequence = ++historyRequest
+  if (!id || !topic) return
+  try {
+    const result = await request(`/brokers/${id}/history?topic=${encodeURIComponent(topic)}`)
+    if (sequence === historyRequest) history.value = result
+  } catch (error) {
+    if (sequence === historyRequest && !apiError.value) apiError.value = error.message
+  }
+}
+
+async function poll() {
+  await refreshSnapshot()
+  await refreshHistory()
+}
+
+onMounted(async () => {
+  await poll()
+  if (timer !== null) timer = window.setTimeout(tick, 1000)
+})
+onUnmounted(() => {
+  window.clearTimeout(timer)
+  timer = null
+})
+
+async function tick() {
+  await poll()
+  if (timer !== null) timer = window.setTimeout(tick, 1000)
+}
+
+function selectBroker(id) {
+  if (id === activeId.value) return
+  activeId.value = id
+  filterText.value = ''
+  closed.value = new Set()
+  selectTopic('')
+  const broker = brokers.value.find(item => item.id === id)
+  const demo = broker?.name === 'Local Mosquitto'
+    ? broker.topics.find(topic => topic.path === 'campus/greenhouse/temperature')
+    : null
+  if (broker?.topics.length) selectTopic(demo?.path ?? broker.topics[0].path)
+}
+
+function selectTopic(path) {
+  topicPath.value = path
+  composerTopic.value = path
+  publishNotice.value = ''
+}
+
+watch([activeId, topicPath], () => {
+  history.value = []
+  picked.value = null
+  copyStatus.value = ''
+  raw.value = false
+  refreshHistory()
+})
+
+function toggle(path) {
+  if (closed.value.has(path)) closed.value.delete(path)
+  else closed.value.add(path)
+}
+
+async function openSettings(broker = null) {
+  editing.value = broker?.id ?? ''
+  editError.value = ''
+  confirmDelete.value = false
+  profile.value = {
+    name: broker?.name ?? '',
+    host: broker?.host ?? '',
+    port: broker?.port ?? 1883,
+    filter: broker?.filter ?? '#',
+    tls: broker?.tls ?? false,
+    username: broker?.username ?? '',
+    password: '',
+    hasPassword: broker?.has_password ?? false,
+    clearPassword: false,
+  }
+  await nextTick()
+  formDialog.value.showModal()
+}
+
+function updatePort() {
+  if ([1883, 8883].includes(profile.value.port)) {
+    profile.value.port = profile.value.tls ? 8883 : 1883
+  }
+}
+
+async function saveProfile() {
+  const { hasPassword, clearPassword, ...data } = profile.value
+  data.password = clearPassword ? '' : (data.password || null)
+  busy.value = true
+  editError.value = ''
+  try {
+    const result = editing.value
+      ? await request(`/brokers/${editing.value}`, 'PUT', data)
+      : await request('/brokers', 'POST', data)
+    formDialog.value.close()
+    if (!result && activeId.value === editing.value) {
+      const current = active.value
+      const connectionChanged = current && (
+        current.host !== data.host.trim() || current.port !== data.port || current.tls !== data.tls
+        || current.filter !== data.filter.trim() || (current.username ?? '') !== data.username
+        || data.password || clearPassword
+      )
+      if (connectionChanged) {
+        selectTopic('')
+      }
+    }
+    await refreshSnapshot()
+    selectBroker(result?.id ?? editing.value)
+  } catch (error) {
+    editError.value = error.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function deleteProfile() {
+  if (!confirmDelete.value) {
+    confirmDelete.value = true
+    return
+  }
+  busy.value = true
+  editError.value = ''
+  try {
+    await request(`/brokers/${editing.value}`, 'DELETE')
+    formDialog.value.close()
+    await poll()
+  } catch (error) {
+    editError.value = error.message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function toggleConnection() {
+  if (!active.value) return
+  const { id, enabled } = active.value
+  busy.value = true
+  actionError.value = ''
+  try {
+    await request(`/brokers/${id}/enabled`, 'POST', { enabled: !enabled })
+    await refreshSnapshot()
+  } catch (error) {
+    actionError.value = error.message
+  } finally {
+    busy.value = false
+  }
+}
+
+const actionError = ref('')
+watch(activeId, () => { actionError.value = '' })
+
+async function publish() {
+  const id = activeId.value
+  const topic = composerTopic.value
+  sending.value = true
+  publishNotice.value = ''
+  publishError.value = false
+  try {
+    await request(`/brokers/${id}/publish`, 'POST', { topic, payload: payload.value, qos: qos.value, retain: retain.value })
+    if (id === activeId.value) publishNotice.value = `Queued for ${topic}`
+    await poll()
+  } catch (error) {
+    if (id === activeId.value) {
+      publishError.value = true
+      publishNotice.value = error.message
+    }
+  } finally {
+    sending.value = false
+  }
+}
+
+async function copyPayload() {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(format.value.text)
+    } else {
+      const selection = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(document.querySelector('.payload-code'))
+      selection.removeAllRanges()
+      selection.addRange(range)
+      if (!document.execCommand('copy')) throw new Error('Copy unavailable')
+      selection.removeAllRanges()
+    }
+    copyStatus.value = 'Copied'
+  } catch {
+    copyStatus.value = 'Select text to copy'
+  }
+}
+
+watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
+</script>
+
+<template>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark"><Network :size="22" :stroke-width="2.1" /></div>
+      <div><h1>Columbus <span>MQTT</span></h1><p>Explorer workspace</p></div>
+    </div>
+    <div class="top-actions">
+      <span class="live-count"><i :class="{ live: connected }"></i>{{ connected }} connected</span>
+      <button type="button" class="button primary" @click="openSettings()"><Plus :size="17" /> Add broker</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Brokers and topics">
+      <section class="broker-section">
+        <div class="side-heading"><Server :size="17" /><h2>Brokers</h2><span class="side-count">{{ brokers.length }}</span></div>
+        <div v-if="!brokers.length" class="side-empty">{{ initialized ? 'Add a broker to get started.' : 'Loading connections…' }}</div>
+        <div v-for="broker in brokers" :key="broker.id" class="broker-item" :class="{ 'broker-active': broker.id === activeId }">
+          <button type="button" class="broker-select" :aria-pressed="broker.id === activeId" @click="selectBroker(broker.id)">
+            <span class="broker-icon"><Server :size="17" /></span>
+            <span class="broker-info"><strong>{{ broker.name }}</strong><small>{{ address(broker) }}</small></span>
+            <i class="broker-dot" :class="broker.status.phase" :title="phaseLabel[broker.status.phase]"
+              :aria-label="phaseLabel[broker.status.phase]" role="img"></i>
+          </button>
+          <button type="button" class="icon-button broker-settings" :aria-label="`Edit ${broker.name}`" @click="openSettings(broker)"><Settings2 :size="15" /></button>
+        </div>
+      </section>
+
+      <section class="topics-section">
+        <div class="side-heading"><FolderTree :size="17" /><h2>Topic tree</h2><span class="side-count">{{ active?.topics.length ?? 0 }}</span></div>
+        <label class="search"><Search :size="16" /><input v-model="filterText" type="search" placeholder="Filter topics…" aria-label="Filter topics"></label>
+        <div v-if="!tree.length" class="side-empty">{{ query ? 'No topics match your filter.' : 'Topics appear as messages arrive.' }}</div>
+        <ul v-else class="tree">
+          <TopicNode v-for="node in tree" :key="node.path" :node="node" :selected="topicPath"
+            :closed="closed" :filtering="Boolean(query)" @select="selectTopic" @toggle="toggle" />
+        </ul>
+      </section>
+    </aside>
+
+    <main class="content">
+      <div v-if="apiError" class="banner error" role="alert"><CircleAlert :size="17" /> {{ apiError }}. Reconnecting to the workspace…</div>
+      <template v-if="active">
+        <nav class="crumbs" aria-label="Selected topic path">
+          <Server :size="15" /><span>{{ active.name }}</span>
+          <template v-for="(part, index) in pathParts" :key="index">
+            <ChevronRight :size="13" /><span :class="{ 'crumb-current': index === pathParts.length - 1 }">{{ part || '(empty)' }}</span>
+          </template>
+        </nav>
+
+        <div class="topic-header">
+          <div class="topic-identity">
+            <div class="topic-icon"><Radio :size="23" /></div>
+            <div class="topic-title"><h2>{{ topicName }}</h2><p>{{ topicPath || `Subscribed filter: ${active.filter}` }}</p></div>
+          </div>
+          <div class="topic-actions">
+            <span class="status-tag" :class="active.status.phase"><i></i>{{ phaseLabel[active.status.phase] }}</span>
+            <button type="button" class="button secondary" :disabled="busy" @click="toggleConnection">
+              <Power :size="15" /> {{ active.enabled ? 'Disconnect' : 'Connect' }}
+            </button>
+          </div>
+        </div>
+        <div v-if="actionError || active.status.detail" class="banner" :class="{ error: actionError || active.status.phase === 'rejected' }" role="status">
+          <CircleAlert :size="16" /> {{ actionError || active.status.detail }}
+        </div>
+
+        <div v-if="topicPath" class="metrics">
+          <div><span class="metric-icon"><Layers3 :size="17" /></span><span><small>Messages received</small><strong>{{ (selectedTopic?.count ?? 0).toLocaleString() }}</strong></span></div>
+          <div><span class="metric-icon"><Clock3 :size="17" /></span><span><small>Last message</small><strong>{{ timestamp(selectedTopic?.latest_at) }}</strong></span></div>
+          <div><span class="metric-icon"><Activity :size="17" /></span><span><small>Subscription</small><strong class="metric-filter" :title="active.filter">{{ active.filter }}</strong></span></div>
+        </div>
+
+        <section class="card message-card">
+          <div class="card-heading">
+            <div class="heading-label"><Activity :size="19" /><h3>Messages</h3></div>
+            <span v-if="topicPath" class="message-count">{{ history.length }} recent</span>
+          </div>
+          <div v-if="history.length" class="message-grid">
+            <div class="history-list" aria-label="Recent messages">
+              <div class="history-heading"><span>Received</span><span>Payload</span><span>QoS</span></div>
+              <button v-for="message in history" :key="message.id" type="button" class="message-row"
+                :aria-pressed="currentMessage?.id === message.id"
+                @click="picked = picked === message.id ? null : message.id">
+                <time :datetime="message.received_at" :title="new Date(message.received_at).toLocaleString()">{{ timestamp(message.received_at) }}</time>
+                <span>{{ summary(message) }}</span>
+                <small>{{ message.qos }}</small>
+              </button>
+            </div>
+            <div class="inspector">
+              <div class="inspector-heading">
+                <div class="heading-label"><Code2 :size="16" /><h4>Payload</h4><span class="format-tag">{{ format.label }}</span></div>
+                <div class="inspect-actions">
+                  <button v-if="format.label === 'JSON'" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
+                  <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
+                </div>
+              </div>
+              <pre class="payload-code">{{ format.text || 'Empty payload' }}</pre>
+              <div class="message-meta">
+                <span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span>
+                <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated">Preview truncated</span>
+                <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
+                <button v-if="picked !== null" type="button" class="text-button follow" @click="picked = null">Follow latest</button>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Select a topic in the sidebar to inspect its messages.' }}</span></div>
+        </section>
+
+        <section class="card publish-card">
+          <div class="card-heading"><div class="heading-label"><Send :size="18" /><h3>Publish message</h3></div></div>
+          <form class="publish-form" @submit.prevent="publish">
+            <div class="publish-fields">
+              <label>Topic<input v-model="composerTopic" required placeholder="e.g. campus/greenhouse/setpoint" maxlength="512"></label>
+              <label>QoS<select v-model="qos"><option :value="0">0 · At most once</option><option :value="1">1 · At least once</option><option :value="2">2 · Exactly once</option></select></label>
+              <label class="check retain"><input v-model="retain" type="checkbox"> Retain</label>
+            </div>
+            <label>Payload<textarea v-model="payload" rows="3" placeholder="Enter text or JSON"></textarea></label>
+            <div class="publish-footer">
+              <span v-if="publishNotice" role="status" :class="{ 'error-text': publishError }">{{ publishNotice }}</span>
+              <span v-else-if="active.status.phase !== 'connected'">Connect the broker to publish.</span>
+              <button class="button primary" :disabled="sending || active.status.phase !== 'connected'"><Send :size="16" /> {{ sending ? 'Sending…' : 'Publish' }}</button>
+            </div>
+          </form>
+        </section>
+      </template>
+
+      <section v-else class="card empty-state welcome">
+        <div class="topic-icon"><Network :size="26" /></div>
+        <h2>{{ initialized ? 'Connect to an MQTT broker' : 'Loading workspace' }}</h2>
+        <p v-if="initialized">Add a connection to browse topics, inspect messages, and publish.</p>
+        <button v-if="initialized" type="button" class="button primary" @click="openSettings()"><Plus :size="17" /> Add broker</button>
+      </section>
+    </main>
+  </div>
+
+  <dialog ref="formDialog" class="settings-dialog" @cancel.prevent="!busy && formDialog.close()">
+    <form v-if="profile" @submit.prevent="saveProfile">
+      <div class="dialog-heading">
+        <div><h2>{{ editing ? 'Edit broker' : 'Add broker' }}</h2><p>Connection details for the MQTT backend.</p></div>
+        <button type="button" class="icon-button" aria-label="Close broker settings" :disabled="busy" @click="formDialog.close()"><X :size="20" /></button>
+      </div>
+      <div class="dialog-fields">
+        <label>Name<input v-model="profile.name" required maxlength="80" placeholder="e.g. Local Mosquitto"></label>
+        <div class="address-fields">
+          <label>Host<input v-model="profile.host" required placeholder="broker.example.com"></label>
+          <label>Port<input v-model.number="profile.port" type="number" required min="1" max="65535"></label>
+        </div>
+        <label class="check"><input v-model="profile.tls" type="checkbox" @change="updatePort"> TLS</label>
+        <label>Topic filter<input v-model="profile.filter" required maxlength="512" placeholder="#"><small>Use # for standard topics or $SYS/# for broker statistics.</small></label>
+        <div class="credential-fields">
+          <label>Username<input v-model="profile.username" autocomplete="off"></label>
+          <label>Password<input v-model="profile.password" type="password" autocomplete="new-password"
+            :placeholder="profile.hasPassword ? 'Keep saved password' : 'Optional'" :disabled="profile.clearPassword"></label>
+        </div>
+        <label v-if="profile.hasPassword" class="check"><input v-model="profile.clearPassword" type="checkbox"> Clear saved password</label>
+        <p v-if="editError" class="error-text" role="alert">{{ editError }}</p>
+      </div>
+      <div class="dialog-footer">
+        <button v-if="editing" type="button" class="button danger" :disabled="busy" @click="deleteProfile">{{ confirmDelete ? 'Confirm removal' : 'Remove broker' }}</button>
+        <button type="button" class="button secondary" :disabled="busy" @click="formDialog.close()">Cancel</button>
+        <button class="button primary" :disabled="busy">{{ editing ? 'Save changes' : 'Save and connect' }}</button>
+      </div>
+    </form>
+  </dialog>
+</template>
