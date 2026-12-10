@@ -412,6 +412,7 @@ async function togglePublish() {
   composerTopic.value = topicPath.value
   publishNotice.value = ''
   await nextTick()
+  publishInput.value?.closest('.publish-pane')?.scrollIntoView({ block: 'nearest' })
   publishInput.value?.focus({ preventScroll: true })
 }
 
@@ -477,6 +478,17 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
         :title="active.enabled ? 'Disconnect broker' : 'Connect broker'" @click="toggleConnection"><Power :size="17" /></button>
     </div>
     <div class="top-actions">
+      <template v-if="active">
+        <button type="button" class="button secondary header-tool" aria-label="Add chart" title="Add chart" aria-haspopup="dialog"
+          :disabled="!chartsPanel?.canAdd" @click="chartsPanel?.edit()">
+          <ChartNoAxesCombined :size="17" /><span>Add chart</span>
+        </button>
+        <button type="button" class="button secondary header-tool" aria-label="Publish" title="Publish"
+          :disabled="(!publishOpen && active.status.phase !== 'connected') || sending"
+          :aria-expanded="publishOpen" :aria-controls="publishOpen ? 'publish-pane' : undefined" @click="togglePublish">
+          <Send :size="16" /><span>Publish</span>
+        </button>
+      </template>
       <label class="theme-switch" title="Dark mode">
         <input type="checkbox" role="switch" aria-label="Dark mode" :checked="darkTheme"
           @change="theme = $event.target.checked ? 'dark' : 'light'">
@@ -531,11 +543,6 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <section class="message-card" aria-labelledby="topic-heading">
             <header class="pane-toolbar message-toolbar">
               <h2 id="topic-heading" ref="topicHeading" tabindex="-1" :title="topicPath">{{ topicPath || 'Topics' }}</h2>
-              <button type="button" class="button secondary" :disabled="!chartsPanel?.canAdd" @click="chartsPanel?.edit()">
-                <ChartNoAxesCombined :size="16" /><span>Add chart</span>
-              </button>
-              <button type="button" class="button secondary" :disabled="(!publishOpen && active.status.phase !== 'connected') || sending"
-                :aria-expanded="publishOpen" @click="togglePublish"><Send :size="15" /><span>Publish</span></button>
             </header>
           <div v-if="history.length" class="message-switch" role="group" aria-label="Message view">
             <button type="button" :aria-pressed="mobilePanel === 'payload'" @click="mobilePanel = 'payload'">Payload</button>
