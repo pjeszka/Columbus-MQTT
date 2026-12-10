@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Activity, ChevronDown, CircleAlert, Code2, Copy, FolderTree,
+  ChartNoAxesCombined, ChevronDown, CircleAlert, Code2, Copy, FolderTree,
   Moon, Network, Plus, Power, Radio, Search, Send, Server, Settings2, Sun, X,
 } from '@lucide/vue'
 import TopicNode from './TopicNode.vue'
@@ -34,10 +34,15 @@ const confirmDelete = ref(false)
 const profile = ref(null)
 const formDialog = ref(null)
 const brokersDialog = ref(null)
-const publishDialog = ref(null)
+const publishOpen = ref(false)
+const publishInput = ref(null)
+const chartsPanel = ref(null)
+const chartsVisible = ref(false)
 const recentTopics = ref(new Map())
 const sidebarSize = panelSize('sidebar', 20, 17, 40)
 const historySize = panelSize('history', 30, 20, 70)
+const publishSize = panelSize('publish', 32, 19, 42)
+const chartsSize = panelSize('charts', 38, 20, 50)
 
 function panelSize(name, initial, min, max) {
   const key = `columbus-panel-${name}`
@@ -240,13 +245,17 @@ function trackRecentTopics(nextBrokers) {
   recentTopics.value = recent
 }
 
+function fetchTopicHistory(id, topic) {
+  return request(`/brokers/${id}/history?topic=${encodeURIComponent(topic)}`)
+}
+
 async function refreshHistory() {
   const id = activeId.value
   const topic = topicPath.value
   const sequence = ++historyRequest
   if (!id || !topic) return
   try {
-    const result = await request(`/brokers/${id}/history?topic=${encodeURIComponent(topic)}`)
+    const result = await fetchTopicHistory(id, topic)
     if (sequence === historyRequest) history.value = result
   } catch (error) {
     if (sequence === historyRequest && !apiError.value) apiError.value = error.message
@@ -255,7 +264,7 @@ async function refreshHistory() {
 
 async function poll() {
   await refreshSnapshot()
-  await refreshHistory()
+  await Promise.all([refreshHistory(), chartsPanel.value?.refresh()])
 }
 
 onMounted(async () => {
@@ -391,12 +400,19 @@ async function toggleConnection() {
 }
 
 const actionError = ref('')
-watch(activeId, () => { actionError.value = '' })
+watch(activeId, () => {
+  actionError.value = ''
+  publishOpen.value = false
+  chartsVisible.value = false
+}, { flush: 'sync' })
 
-function openPublish() {
+async function togglePublish() {
+  publishOpen.value = !publishOpen.value
+  if (!publishOpen.value) return
   composerTopic.value = topicPath.value
   publishNotice.value = ''
-  publishDialog.value.showModal()
+  await nextTick()
+  publishInput.value?.focus({ preventScroll: true })
 }
 
 async function publish() {
@@ -489,28 +505,38 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
     <main class="content">
       <div v-if="apiError" class="banner error" role="alert"><CircleAlert :size="17" /> {{ apiError }}. Reconnecting to the workspace…</div>
       <template v-if="active">
-        <div class="topic-header">
-          <div class="topic-identity">
-            <div class="topic-icon"><Radio :size="21" /></div>
-            <div class="topic-title">
-              <h2 ref="topicHeading" tabindex="-1">{{ topicPath || 'Topic explorer' }}</h2>
-            </div>
-          </div>
-          <div class="topic-actions">
-            <button type="button" class="button primary" :disabled="active.status.phase !== 'connected'" @click="openPublish">
-              <Send :size="16" /> Publish
-            </button>
-          </div>
-        </div>
         <div v-if="actionError || active.status.detail" class="banner" :class="{ error: actionError || active.status.phase === 'rejected' }" role="status">
           <CircleAlert :size="16" /> {{ actionError || active.status.detail }}
         </div>
 
-        <section class="card message-card">
-          <div class="card-heading">
-            <div class="heading-label"><Activity :size="19" /><h3>Messages</h3></div>
-            <span v-if="topicPath" class="message-count">{{ history.length }} recent</span>
-          </div>
+        <div class="workspace-panes" :style="{ '--publish-size': `${publishSize}%`, '--charts-size': `${chartsSize}%` }">
+          <section v-if="publishOpen" id="publish-pane" class="publish-pane" aria-labelledby="publish-title">
+            <form @submit.prevent="publish">
+              <div class="pane-toolbar">
+                <h3 id="publish-title">Publish message</h3>
+                <span v-if="publishNotice" role="status" :class="{ 'error-text': publishError }">{{ publishNotice }}</span>
+                <button class="button primary" :disabled="sending || active.status.phase !== 'connected'"><Send :size="15" /> {{ sending ? 'Sending…' : 'Send' }}</button>
+                <button type="button" class="icon-button" aria-label="Close publish pane" :disabled="sending" @click="togglePublish"><X :size="17" /></button>
+              </div>
+              <div class="form-fields publish-inputs">
+                <label>Topic<input v-model="composerTopic" required placeholder="e.g. campus/greenhouse/setpoint" maxlength="512"></label>
+                <label>QoS<select v-model="qos"><option :value="0">0 · At most once</option><option :value="1">1 · At least once</option><option :value="2">2 · Exactly once</option></select></label>
+                <label class="check switch"><input v-model="retain" type="checkbox" role="switch"> Retain</label>
+                <label class="publish-payload">Payload<textarea ref="publishInput" v-model="payload" rows="3" placeholder="Enter text or JSON"></textarea></label>
+              </div>
+            </form>
+          </section>
+          <PanelDivider v-if="publishOpen" v-model="publishSize" label="Resize publish panel" controls="publish-pane" :min="19" :max="42" horizontal />
+
+          <section class="message-card" aria-labelledby="topic-heading">
+            <header class="pane-toolbar message-toolbar">
+              <h2 id="topic-heading" ref="topicHeading" tabindex="-1" :title="topicPath">{{ topicPath || 'Topics' }}</h2>
+              <button type="button" class="button secondary" :disabled="!chartsPanel?.canAdd" @click="chartsPanel?.edit()">
+                <ChartNoAxesCombined :size="16" /><span>Add chart</span>
+              </button>
+              <button type="button" class="button secondary" :disabled="(!publishOpen && active.status.phase !== 'connected') || sending"
+                :aria-expanded="publishOpen" @click="togglePublish"><Send :size="15" /><span>Publish</span></button>
+            </header>
           <div v-if="history.length" class="message-switch" role="group" aria-label="Message view">
             <button type="button" :aria-pressed="mobilePanel === 'payload'" @click="mobilePanel = 'payload'">Payload</button>
             <button type="button" :aria-pressed="mobilePanel === 'history'" @click="mobilePanel = 'history'">History</button>
@@ -537,7 +563,6 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
               </div>
               <div class="inspector-content">
               <pre class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ format.text || 'Empty payload' }}</template></pre>
-                <PayloadCharts :key="JSON.stringify([activeId, topicPath])" :messages="history" :broker="activeId" :topic="topicPath" />
               </div>
               <div class="message-meta">
                 <span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span>
@@ -548,7 +573,11 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
             </div>
           </div>
           <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Browse topics to inspect their messages.' }}</span></div>
-        </section>
+          </section>
+          <PanelDivider v-if="chartsVisible" v-model="chartsSize" label="Resize charts panel" controls="charts-pane" :min="20" :max="50" horizontal reverse />
+          <PayloadCharts :key="activeId" ref="chartsPanel" :messages="history" :broker="activeId" :topic="topicPath"
+            :topics="active.topics" :load-history="fetchTopicHistory" @visibility="chartsVisible = $event" />
+        </div>
 
       </template>
 
@@ -560,30 +589,6 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
       </section>
     </main>
   </div>
-
-  <dialog ref="publishDialog" class="settings-dialog publish-dialog" aria-labelledby="publish-title"
-    @cancel.prevent="!sending && publishDialog.close()">
-    <form v-if="active" @submit.prevent="publish">
-      <div class="dialog-heading">
-        <h2 id="publish-title">Publish message</h2>
-        <button type="button" class="icon-button" aria-label="Close publish dialog" :disabled="sending" @click="publishDialog.close()"><X :size="20" /></button>
-      </div>
-      <div class="dialog-fields">
-        <label>Topic<input v-model="composerTopic" required placeholder="e.g. campus/greenhouse/setpoint" maxlength="512"></label>
-        <label>Payload<textarea v-model="payload" rows="9" placeholder="Enter text or JSON" autofocus></textarea></label>
-        <div class="publish-fields">
-          <label>QoS<select v-model="qos"><option :value="0">0 · At most once</option><option :value="1">1 · At least once</option><option :value="2">2 · Exactly once</option></select></label>
-          <label class="check switch"><input v-model="retain" type="checkbox" role="switch"> Retain</label>
-        </div>
-        <p v-if="publishNotice" role="status" :class="{ 'error-text': publishError }">{{ publishNotice }}</p>
-        <p v-else-if="active.status.phase !== 'connected'">Connect the broker to publish.</p>
-      </div>
-      <div class="dialog-footer">
-        <button type="button" class="button secondary" :disabled="sending" @click="publishDialog.close()">Close</button>
-        <button class="button primary" :disabled="sending || active.status.phase !== 'connected'"><Send :size="16" /> {{ sending ? 'Sending…' : 'Publish' }}</button>
-      </div>
-    </form>
-  </dialog>
 
   <dialog ref="brokersDialog" class="settings-dialog" aria-labelledby="brokers-title">
     <div class="dialog-heading">
@@ -614,7 +619,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
         <h2 id="broker-form-title">{{ editing ? 'Edit broker' : 'Add broker' }}</h2>
         <button type="button" class="icon-button" aria-label="Close broker settings" :disabled="busy" @click="formDialog.close()"><X :size="20" /></button>
       </div>
-      <div class="dialog-fields">
+      <div class="form-fields">
         <label>Name<input v-model="profile.name" required maxlength="80" placeholder="e.g. Local Mosquitto"></label>
         <div class="address-fields">
           <label>Host<input v-model="profile.host" required placeholder="broker.example.com"></label>

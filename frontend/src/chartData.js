@@ -33,26 +33,35 @@ export function numericSamples(messages) {
 
 export const frame = { left: 67, right: 623, top: 16, bottom: 182 }
 
-export function plotSeries(samples, paths) {
-  const values = samples.flatMap(sample => paths.map(path => sample.fields.get(path))).filter(Number.isFinite)
+export function plotSeries(samplesByTopic, sources) {
+  const values = []
+  let timeStart = Infinity
+  let timeEnd = -Infinity
+  for (const { topic, path } of sources) {
+    for (const sample of samplesByTopic.get(topic) ?? []) {
+      const value = sample.fields.get(path)
+      if (value === undefined) continue
+      values.push(value)
+      timeStart = Math.min(timeStart, sample.time)
+      timeEnd = Math.max(timeEnd, sample.time)
+    }
+  }
   if (!values.length) return null
   const factor = Math.max(...values.map(Math.abs)) || 1
   const scaled = values.map(value => value / factor)
   const low = Math.min(...scaled)
   const high = Math.max(...scaled)
-  const timeStart = samples[0].time
-  const timeEnd = samples.at(-1).time
   const { left, right, top, bottom } = frame
   const y = value => high === low ? (bottom + top) / 2 : bottom - (value / factor - low) / (high - low) * (bottom - top)
   const x = time => timeStart === timeEnd ? (left + right) / 2 : left + (time - timeStart) / (timeEnd - timeStart) * (right - left)
   const ticks = high === low
     ? [{ y: y(values[0]), value: values[0] }]
     : [high, (low + high) / 2, low].map(value => ({ y: y(value * factor), value: value * factor }))
-  const series = paths.map(path => {
+  const series = sources.map(({ topic, path }) => {
     let line = ''
     let continuous = false
     const points = []
-    for (const sample of samples) {
+    for (const sample of samplesByTopic.get(topic) ?? []) {
       const value = sample.fields.get(path)
       if (value === undefined) {
         continuous = false
@@ -63,7 +72,7 @@ export function plotSeries(samples, paths) {
       continuous = true
       points.push(point)
     }
-    return { path, line, points, latest: points.at(-1)?.value }
+    return { line, points, latest: points.at(-1)?.value }
   })
   return { ticks, series, timeStart, timeEnd }
 }

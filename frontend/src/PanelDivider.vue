@@ -5,6 +5,8 @@ const props = defineProps({
   controls: { type: String, required: true },
   min: { type: Number, required: true },
   max: { type: Number, required: true },
+  horizontal: Boolean,
+  reverse: Boolean,
 })
 
 let drag
@@ -12,20 +14,25 @@ let drag
 function begin(event) {
   if (event.button !== 0 || drag) return
   const handle = event.currentTarget
-  const width = handle.parentElement.clientWidth - handle.offsetWidth
-  if (width <= 0) return
+  const span = props.horizontal ? handle.parentElement.clientHeight : handle.parentElement.clientWidth
+  if (span <= 0) return
   handle.focus({ preventScroll: true })
   handle.setPointerCapture(event.pointerId)
-  drag = { id: event.pointerId, x: event.clientX, width, size: size.value }
+  drag = { id: event.pointerId, start: position(event), span, size: size.value }
 }
 
 function resize(value) {
   size.value = Math.max(props.min, Math.min(props.max, Math.round(value)))
 }
 
+function position(event) {
+  return props.horizontal ? event.clientY : event.clientX
+}
+
 function move(event) {
   if (drag?.id === event.pointerId) {
-    resize(drag.size + 100 * (event.clientX - drag.x) / drag.width)
+    const direction = props.reverse ? -1 : 1
+    resize(drag.size + direction * 100 * (position(event) - drag.start) / drag.span)
   }
 }
 
@@ -34,9 +41,10 @@ function end(event) {
 }
 
 function keyResize(event) {
+  const direction = props.reverse ? -1 : 1
   const values = {
-    ArrowLeft: size.value - 2,
-    ArrowRight: size.value + 2,
+    [props.horizontal ? 'ArrowUp' : 'ArrowLeft']: size.value - direction * 2,
+    [props.horizontal ? 'ArrowDown' : 'ArrowRight']: size.value + direction * 2,
     Home: props.min,
     End: props.max,
   }
@@ -47,7 +55,7 @@ function keyResize(event) {
 </script>
 
 <template>
-  <div class="panel-divider" role="separator" aria-orientation="vertical" tabindex="0"
+  <div class="panel-divider" role="separator" :aria-orientation="horizontal ? 'horizontal' : 'vertical'" tabindex="0"
     :aria-label="label" :aria-controls="controls"
     :aria-valuemin="min" :aria-valuemax="max" :aria-valuenow="size" :aria-valuetext="`${size}%`"
     @pointerdown="begin" @pointermove="move" @lostpointercapture="end" @keydown="keyResize"></div>
