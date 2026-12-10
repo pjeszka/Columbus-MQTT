@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onMounted, ref, shallowReactive, watch } from 'vue'
 import { Pencil, Trash2 } from '@lucide/vue'
-import { fieldLabel, frame, numericSamples, plotSeries } from './chartData.js'
+import { fieldLabel, numericSamples } from './chartData.js'
+import ChartPlot from './ChartPlot.vue'
 
 const props = defineProps({
   messages: { type: Array, required: true },
@@ -71,10 +72,6 @@ const fields = computed(() => [...new Set(
   label: fieldLabel(path),
 })).sort((a, b) => a.label.localeCompare(b.label)))
 const filtered = computed(() => fields.value.filter(field => field.label.toLowerCase().includes(search.value.trim().toLowerCase())))
-const plots = computed(() => charts.value.map(series => plotSeries(samplesByTopic.value, series.map(source))))
-const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 5 })
-const times = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
-
 async function refresh() {
   const needed = new Set(charts.value.flat().map(value => source(value).topic))
   if (dialog.value?.open && editTopic.value) needed.add(editTopic.value)
@@ -128,7 +125,7 @@ defineExpose({ edit, refresh, canAdd: computed(() => charts.value.length < maxCh
 <template>
   <section v-if="charts.length" id="charts-pane" class="payload-charts" aria-label="Charts">
     <div class="pane-toolbar"><h3>Charts</h3></div>
-    <div class="chart-grid">
+    <div class="chart-grid" :style="{ '--chart-count': charts.length }">
     <article v-for="(sources, index) in charts" :key="index" class="chart-card">
       <div class="chart-card-heading">
         <h5>Chart {{ index + 1 }}</h5>
@@ -137,28 +134,8 @@ defineExpose({ edit, refresh, canAdd: computed(() => charts.value.length < maxCh
           <button type="button" class="icon-button" :aria-label="`Remove chart ${index + 1}`" @click="remove(index)"><Trash2 :size="15" /></button>
         </div>
       </div>
-      <svg v-if="plots[index]" class="chart-plot" viewBox="0 0 640 215" role="img" :aria-label="`Chart ${index + 1}: numeric values by message arrival time`">
-        <g v-for="tick in plots[index].ticks" :key="tick.y">
-          <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="tick.y" :y2="tick.y" />
-          <text :x="frame.left - 7" :y="tick.y + 4" text-anchor="end">{{ numbers.format(tick.value) }}</text>
-        </g>
-        <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="frame.bottom" :y2="frame.bottom" />
-        <text :x="frame.left" y="204">{{ times.format(plots[index].timeStart) }}</text>
-        <text v-if="plots[index].timeStart !== plots[index].timeEnd" :x="frame.right" y="204" text-anchor="end">{{ times.format(plots[index].timeEnd) }}</text>
-        <g v-for="(series, position) in plots[index].series" :key="position" :class="`chart-${seriesColors[position]}`">
-          <path :d="series.line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
-          <circle v-for="(point, i) in series.points" :key="i" :cx="point.x" :cy="point.y" r="3" fill="currentColor">
-            <title>{{ seriesLabel(sources[position]) }} · {{ numbers.format(point.value) }} · {{ times.format(point.time) }}</title>
-          </circle>
-        </g>
-      </svg>
-      <p v-else class="chart-empty">Waiting for numeric values from the selected fields.</p>
-      <ul class="chart-legend">
-        <li v-for="(value, position) in sources" :key="value" :class="`chart-${seriesColors[position]}`">
-          <i></i><span>{{ seriesLabel(value) }}</span>
-          <strong v-if="plots[index]?.series[position].latest !== undefined">{{ numbers.format(plots[index].series[position].latest) }}</strong>
-        </li>
-      </ul>
+      <ChartPlot :key="JSON.stringify(sources)" :samples="samplesByTopic" :sources="sources.map(source)"
+        :labels="sources.map(seriesLabel)" :colors="seriesColors" :number="index + 1" />
     </article>
     </div>
   </section>

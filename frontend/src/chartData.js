@@ -33,7 +33,7 @@ export function numericSamples(messages) {
 
 export const frame = { left: 67, right: 623, top: 16, bottom: 182 }
 
-export function plotSeries(samplesByTopic, sources) {
+export function plotSeries(samplesByTopic, sources, domain) {
   const values = []
   let timeStart = Infinity
   let timeEnd = -Infinity
@@ -47,16 +47,20 @@ export function plotSeries(samplesByTopic, sources) {
     }
   }
   if (!values.length) return null
-  const factor = Math.max(...values.map(Math.abs)) || 1
+  const factor = domain?.factor ?? (Math.max(...values.map(Math.abs)) || 1)
   const scaled = values.map(value => value / factor)
-  const low = Math.min(...scaled)
-  const high = Math.max(...scaled)
+  const rawLow = Math.min(...scaled)
+  const rawHigh = Math.max(...scaled)
+  const low = domain?.low ?? (rawLow === rawHigh ? rawLow - 0.05 : rawLow)
+  const high = domain?.high ?? (rawLow === rawHigh ? rawHigh + 0.05 : rawHigh)
   const { left, right, top, bottom } = frame
-  const y = value => high === low ? (bottom + top) / 2 : bottom - (value / factor - low) / (high - low) * (bottom - top)
+  const axis = value => bottom - (value - low) / (high - low) * (bottom - top)
+  const y = value => axis(Math.max(low - (high - low) * 1024, Math.min(high + (high - low) * 1024, value / factor)))
   const x = time => timeStart === timeEnd ? (left + right) / 2 : left + (time - timeStart) / (timeEnd - timeStart) * (right - left)
-  const ticks = high === low
-    ? [{ y: y(values[0]), value: values[0] }]
-    : [high, (low + high) / 2, low].map(value => ({ y: y(value * factor), value: value * factor }))
+  const ticks = [high, (low + high) / 2, low].map(value => ({
+    y: axis(value),
+    value: Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, value * factor)),
+  }))
   const series = sources.map(({ topic, path }) => {
     let line = ''
     let continuous = false
@@ -74,5 +78,13 @@ export function plotSeries(samplesByTopic, sources) {
     }
     return { line, points, latest: points.at(-1)?.value }
   })
-  return { ticks, series, timeStart, timeEnd }
+  return { ticks, series, timeStart, timeEnd, domain: { factor, low, high } }
+}
+
+export function zoomYAxis({ factor, low, high }, scale, anchor) {
+  const span = high - low
+  const center = low + span * anchor
+  const minSpan = Math.min(span, Math.max(1, Math.abs(center)) * 1e-10)
+  const next = Math.max(minSpan, Math.min(20, span * scale))
+  return { factor, low: center - next * anchor, high: center + next * (1 - anchor) }
 }
