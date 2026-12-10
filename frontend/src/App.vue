@@ -1,10 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Activity, ChevronRight, CircleAlert, Clock3, Code2, Copy, FolderTree, Layers3,
+  Activity, CircleAlert, Code2, Copy, FolderTree,
   Monitor, Moon, Network, Plus, Power, Radio, Search, Send, Server, Settings2, Sun, X,
 } from '@lucide/vue'
 import TopicNode from './TopicNode.vue'
+import PanelDivider from './PanelDivider.vue'
+import { formatJson, jsonTokens } from './jsonPayload.js'
 
 const brokers = ref([])
 const initialized = ref(false)
@@ -30,6 +32,23 @@ const editing = ref('')
 const confirmDelete = ref(false)
 const profile = ref(null)
 const formDialog = ref(null)
+const publishDialog = ref(null)
+const recentTopics = ref(new Map())
+const sidebarSize = panelSize('sidebar', 20, 17, 40)
+const historySize = panelSize('history', 30, 20, 70)
+
+function panelSize(name, initial, min, max) {
+  const key = `columbus-panel-${name}`
+  const size = ref(initial)
+  try {
+    const saved = Number(localStorage.getItem(key))
+    if (Number.isInteger(saved) && saved >= min && saved <= max) size.value = saved
+  } catch { /* Panel resizing works when storage is unavailable. */ }
+  watch(size, (value) => {
+    try { localStorage.setItem(key, value) } catch { /* Keep the current size. */ }
+  })
+  return size
+}
 const colorPreference = window.matchMedia('(prefers-color-scheme: dark)')
 const mobileLayout = window.matchMedia('(max-width: 740px)')
 const themeOptions = { system: Monitor, light: Sun, dark: Moon }
@@ -91,14 +110,12 @@ let historyRequest = 0
 
 const active = computed(() => brokers.value.find(broker => broker.id === activeId.value))
 const connected = computed(() => brokers.value.filter(broker => broker.status.phase === 'connected').length)
-const selectedTopic = computed(() => active.value?.topics.find(topic => topic.path === topicPath.value))
-const pathParts = computed(() => topicPath.value ? topicPath.value.split('/') : [])
-const topicName = computed(() => pathParts.value.at(-1) || (topicPath.value ? '(empty level)' : 'Topic explorer'))
 const currentMessage = computed(() => history.value.find(message => message.id === picked.value) ?? history.value[0])
 const query = computed(() => filterText.value.trim().toLowerCase())
 
 const tree = computed(() => {
   const root = { children: [] }
+  const recent = recentTopics.value.get(activeId.value)
   for (const topic of active.value?.topics ?? []) {
     if (query.value && !topic.path.toLowerCase().includes(query.value)) continue
     const parts = topic.path.split('/')
@@ -111,7 +128,11 @@ const tree = computed(() => {
         child = { label, path, children: [] }
         parent.children.push(child)
       }
-      if (index === parts.length - 1) child.topic = topic
+      if (recent?.has(topic.path)) child.branchRecent = true
+      if (index === parts.length - 1) {
+        child.topic = topic
+        child.recent = recent?.has(topic.path)
+      }
       parent = child
     }
   }
@@ -122,13 +143,13 @@ const format = computed(() => {
   const message = currentMessage.value
   if (!message) return { text: '', label: '' }
   if (message.encoding === 'base64') return { text: message.payload, label: 'Base64' }
-  if (!message.truncated && /^[\s]*[\[{]/.test(message.payload)) {
+  if (!message.truncated && /^\s*[\[{"0-9tfn-]/.test(message.payload)) {
     try {
-      return {
-        text: raw.value ? message.payload : JSON.stringify(JSON.parse(message.payload), null, 2),
-        label: 'JSON',
-      }
-    } catch { /* Plain-text payload starting with a bracket. */ }
+      JSON.parse(message.payload)
+      if (raw.value) return { text: message.payload, label: 'JSON' }
+      const tokens = formatJson(jsonTokens(message.payload))
+      return { text: tokens.map(token => token.value).join(''), tokens, label: 'JSON' }
+    } catch { /* Plain-text payload. */ }
   }
   return { text: message.payload, label: 'Text' }
 })
@@ -181,6 +202,7 @@ async function refreshSnapshot() {
   try {
     const snapshot = await request('/brokers')
     if (sequence !== snapshotRequest) return
+    trackRecentTopics(snapshot.brokers)
     brokers.value = snapshot.brokers
     initialized.value = true
     apiError.value = ''
@@ -196,6 +218,25 @@ async function refreshSnapshot() {
   } catch (error) {
     if (sequence === snapshotRequest) apiError.value = error.message
   }
+}
+
+function trackRecentTopics(nextBrokers) {
+  const now = Date.now()
+  const previous = new Map(brokers.value.map(broker => [broker.id, broker.topics]))
+  const recent = new Map()
+  for (const broker of nextBrokers) {
+    const before = previous.get(broker.id)
+    if (!before) continue
+    const counts = new Map(before.map(topic => [topic.path, topic.count]))
+    const arrivals = new Map()
+    for (const topic of broker.topics) {
+      const priorExpiry = recentTopics.value.get(broker.id)?.get(topic.path)
+      if (topic.count !== counts.get(topic.path)) arrivals.set(topic.path, now + 2400)
+      else if (priorExpiry > now) arrivals.set(topic.path, priorExpiry)
+    }
+    recent.set(broker.id, arrivals)
+  }
+  recentTopics.value = recent
 }
 
 async function refreshHistory() {
@@ -245,8 +286,6 @@ function selectBroker(id) {
 
 function selectTopic(path) {
   topicPath.value = path
-  composerTopic.value = path
-  publishNotice.value = ''
 }
 
 watch([activeId, topicPath], () => {
@@ -353,6 +392,12 @@ async function toggleConnection() {
 const actionError = ref('')
 watch(activeId, () => { actionError.value = '' })
 
+function openPublish() {
+  composerTopic.value = topicPath.value
+  publishNotice.value = ''
+  publishDialog.value.showModal()
+}
+
 async function publish() {
   const id = activeId.value
   const topic = composerTopic.value
@@ -419,7 +464,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
     </div>
   </header>
 
-  <div class="workspace">
+  <div class="workspace" :style="{ '--sidebar-size': `${sidebarSize}%` }">
     <aside id="broker-navigation" class="sidebar" :class="{ 'browse-open': browseOpen }" aria-label="Brokers and topics">
       <section class="broker-section">
         <div class="side-heading"><Server :size="17" /><h2>Brokers</h2><span class="side-count">{{ brokers.length }}</span></div>
@@ -446,36 +491,31 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
       </section>
     </aside>
 
+    <PanelDivider v-model="sidebarSize" label="Resize broker and topic panel" controls="broker-navigation" :min="17" :max="40" />
+
     <main class="content">
       <div v-if="apiError" class="banner error" role="alert"><CircleAlert :size="17" /> {{ apiError }}. Reconnecting to the workspace…</div>
       <template v-if="active">
-        <nav class="crumbs" aria-label="Selected topic path">
-          <Server :size="15" /><span>{{ active.name }}</span>
-          <template v-for="(part, index) in pathParts" :key="index">
-            <ChevronRight :size="13" /><span :class="{ 'crumb-current': index === pathParts.length - 1 }">{{ part || '(empty)' }}</span>
-          </template>
-        </nav>
-
         <div class="topic-header">
           <div class="topic-identity">
-            <div class="topic-icon"><Radio :size="23" /></div>
-            <div class="topic-title"><h2 ref="topicHeading" tabindex="-1">{{ topicName }}</h2><p>{{ topicPath || `Subscribed filter: ${active.filter}` }}</p></div>
+            <div class="topic-icon"><Radio :size="21" /></div>
+            <div class="topic-title">
+              <p>{{ active.name }}</p>
+              <h2 ref="topicHeading" tabindex="-1">{{ topicPath || 'Topic explorer' }}</h2>
+            </div>
           </div>
           <div class="topic-actions">
             <span class="status-tag" :class="active.status.phase"><i></i>{{ phaseLabel[active.status.phase] }}</span>
             <button type="button" class="button secondary" :disabled="busy" @click="toggleConnection">
               <Power :size="15" /> {{ active.enabled ? 'Disconnect' : 'Connect' }}
             </button>
+            <button type="button" class="button primary" :disabled="active.status.phase !== 'connected'" @click="openPublish">
+              <Send :size="16" /> Publish
+            </button>
           </div>
         </div>
         <div v-if="actionError || active.status.detail" class="banner" :class="{ error: actionError || active.status.phase === 'rejected' }" role="status">
           <CircleAlert :size="16" /> {{ actionError || active.status.detail }}
-        </div>
-
-        <div v-if="topicPath" class="metrics">
-          <div><span class="metric-icon"><Layers3 :size="17" /></span><span><small>Messages received</small><strong>{{ (selectedTopic?.count ?? 0).toLocaleString() }}</strong></span></div>
-          <div><span class="metric-icon"><Clock3 :size="17" /></span><span><small>Last message</small><strong>{{ timestamp(selectedTopic?.latest_at) }}</strong></span></div>
-          <div><span class="metric-icon"><Activity :size="17" /></span><span><small>Subscription</small><strong class="metric-filter" :title="active.filter">{{ active.filter }}</strong></span></div>
         </div>
 
         <section class="card message-card">
@@ -487,8 +527,8 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
             <button type="button" :aria-pressed="mobilePanel === 'payload'" @click="mobilePanel = 'payload'">Payload</button>
             <button type="button" :aria-pressed="mobilePanel === 'history'" @click="mobilePanel = 'history'">History</button>
           </div>
-          <div v-if="history.length" class="message-grid" :data-panel="mobilePanel">
-            <div class="history-list" aria-label="Recent messages">
+          <div v-if="history.length" class="message-grid" :data-panel="mobilePanel" :style="{ '--history-size': `${historySize}%` }">
+            <div id="message-history" class="history-list" aria-label="Recent messages">
               <div class="history-heading"><span>Received</span><span>Payload</span><span>QoS</span></div>
               <button v-for="message in history" :key="message.id" type="button" class="message-row"
                 :aria-pressed="currentMessage?.id === message.id"
@@ -498,6 +538,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
                 <small>{{ message.qos }}</small>
               </button>
             </div>
+            <PanelDivider v-model="historySize" label="Resize history and payload panels" controls="message-history" :min="20" :max="70" />
             <div class="inspector">
               <div class="inspector-heading">
                 <div class="heading-label"><Code2 :size="16" /><h4 ref="payloadHeading" tabindex="-1">Payload</h4><span class="format-tag">{{ format.label }}</span></div>
@@ -506,7 +547,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
                 </div>
               </div>
-              <pre class="payload-code">{{ format.text || 'Empty payload' }}</pre>
+              <pre class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ format.text || 'Empty payload' }}</template></pre>
               <div class="message-meta">
                 <span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span>
                 <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated">Preview truncated</span>
@@ -518,22 +559,6 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Browse topics to inspect their messages.' }}</span></div>
         </section>
 
-        <section class="card publish-card">
-          <div class="card-heading"><div class="heading-label"><Send :size="18" /><h3>Publish message</h3></div></div>
-          <form class="publish-form" @submit.prevent="publish">
-            <div class="publish-fields">
-              <label>Topic<input v-model="composerTopic" required placeholder="e.g. campus/greenhouse/setpoint" maxlength="512"></label>
-              <label>QoS<select v-model="qos"><option :value="0">0 · At most once</option><option :value="1">1 · At least once</option><option :value="2">2 · Exactly once</option></select></label>
-              <label class="check retain"><input v-model="retain" type="checkbox"> Retain</label>
-            </div>
-            <label>Payload<textarea v-model="payload" rows="3" placeholder="Enter text or JSON"></textarea></label>
-            <div class="publish-footer">
-              <span v-if="publishNotice" role="status" :class="{ 'error-text': publishError }">{{ publishNotice }}</span>
-              <span v-else-if="active.status.phase !== 'connected'">Connect the broker to publish.</span>
-              <button class="button primary" :disabled="sending || active.status.phase !== 'connected'"><Send :size="16" /> {{ sending ? 'Sending…' : 'Publish' }}</button>
-            </div>
-          </form>
-        </section>
       </template>
 
       <section v-else class="card empty-state welcome">
@@ -544,6 +569,30 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
       </section>
     </main>
   </div>
+
+  <dialog ref="publishDialog" class="settings-dialog publish-dialog" aria-labelledby="publish-title"
+    @cancel.prevent="!sending && publishDialog.close()">
+    <form v-if="active" @submit.prevent="publish">
+      <div class="dialog-heading">
+        <h2 id="publish-title">Publish message</h2>
+        <button type="button" class="icon-button" aria-label="Close publish dialog" :disabled="sending" @click="publishDialog.close()"><X :size="20" /></button>
+      </div>
+      <div class="dialog-fields">
+        <label>Topic<input v-model="composerTopic" required placeholder="e.g. campus/greenhouse/setpoint" maxlength="512"></label>
+        <label>Payload<textarea v-model="payload" rows="9" placeholder="Enter text or JSON" autofocus></textarea></label>
+        <div class="publish-fields">
+          <label>QoS<select v-model="qos"><option :value="0">0 · At most once</option><option :value="1">1 · At least once</option><option :value="2">2 · Exactly once</option></select></label>
+          <label class="check switch"><input v-model="retain" type="checkbox" role="switch"> Retain</label>
+        </div>
+        <p v-if="publishNotice" role="status" :class="{ 'error-text': publishError }">{{ publishNotice }}</p>
+        <p v-else-if="active.status.phase !== 'connected'">Connect the broker to publish.</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="button secondary" :disabled="sending" @click="publishDialog.close()">Close</button>
+        <button class="button primary" :disabled="sending || active.status.phase !== 'connected'"><Send :size="16" /> {{ sending ? 'Sending…' : 'Publish' }}</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog ref="formDialog" class="settings-dialog" @cancel.prevent="!busy && formDialog.close()">
     <form v-if="profile" @submit.prevent="saveProfile">
@@ -557,7 +606,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <label>Host<input v-model="profile.host" required placeholder="broker.example.com"></label>
           <label>Port<input v-model.number="profile.port" type="number" required min="1" max="65535"></label>
         </div>
-        <label class="check"><input v-model="profile.tls" type="checkbox" @change="updatePort"> TLS</label>
+        <label class="check switch"><input v-model="profile.tls" type="checkbox" role="switch" @change="updatePort"> TLS</label>
         <label>Topic filter<input v-model="profile.filter" required maxlength="512" placeholder="#"><small>Use # for standard topics or $SYS/# for broker statistics.</small></label>
         <div class="credential-fields">
           <label>Username<input v-model="profile.username" autocomplete="off"></label>
