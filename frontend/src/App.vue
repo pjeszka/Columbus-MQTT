@@ -1,11 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  Activity, CircleAlert, Code2, Copy, FolderTree,
-  Monitor, Moon, Network, Plus, Power, Radio, Search, Send, Server, Settings2, Sun, X,
+  Activity, ChevronDown, CircleAlert, Code2, Copy, FolderTree,
+  Moon, Network, Plus, Power, Radio, Search, Send, Server, Settings2, Sun, X,
 } from '@lucide/vue'
 import TopicNode from './TopicNode.vue'
 import PanelDivider from './PanelDivider.vue'
+import PayloadCharts from './PayloadCharts.vue'
 import { formatJson, jsonTokens } from './jsonPayload.js'
 
 const brokers = ref([])
@@ -32,6 +33,7 @@ const editing = ref('')
 const confirmDelete = ref(false)
 const profile = ref(null)
 const formDialog = ref(null)
+const brokersDialog = ref(null)
 const publishDialog = ref(null)
 const recentTopics = ref(new Map())
 const sidebarSize = panelSize('sidebar', 20, 17, 40)
@@ -51,17 +53,17 @@ function panelSize(name, initial, min, max) {
 }
 const colorPreference = window.matchMedia('(prefers-color-scheme: dark)')
 const mobileLayout = window.matchMedia('(max-width: 740px)')
-const themeOptions = { system: Monitor, light: Sun, dark: Moon }
 const theme = ref('system')
+const darkTheme = ref(false)
 try {
   const saved = localStorage.getItem('columbus-theme')
-  if (Object.hasOwn(themeOptions, saved)) theme.value = saved
+  if (saved === 'dark' || saved === 'light') theme.value = saved
 } catch { /* The system setting works when storage is unavailable. */ }
 
 function applyTheme() {
-  const isDark = theme.value === 'dark' || (theme.value === 'system' && colorPreference.matches)
-  document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
-  document.querySelector('meta[name="theme-color"]').content = isDark ? '#14211c' : '#fbfdfb'
+  darkTheme.value = theme.value === 'dark' || (theme.value === 'system' && colorPreference.matches)
+  document.documentElement.dataset.theme = darkTheme.value ? 'dark' : 'light'
+  document.querySelector('meta[name="theme-color"]').content = darkTheme.value ? '#14211c' : '#fbfdfb'
 }
 
 applyTheme()
@@ -109,7 +111,6 @@ let snapshotRequest = 0
 let historyRequest = 0
 
 const active = computed(() => brokers.value.find(broker => broker.id === activeId.value))
-const connected = computed(() => brokers.value.filter(broker => broker.status.phase === 'connected').length)
 const currentMessage = computed(() => history.value.find(message => message.id === picked.value) ?? history.value[0])
 const query = computed(() => filterText.value.trim().toLowerCase())
 
@@ -444,42 +445,34 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark"><Network :size="22" :stroke-width="2.1" /></div>
-      <div><h1>Columbus <span>MQTT</span></h1><p>Explorer workspace</p></div>
+      <h1>Columbus <span>MQTT</span></h1>
+    </div>
+    <div class="header-broker">
+      <button type="button" class="button secondary broker-picker" aria-haspopup="dialog" @click="brokersDialog.showModal()">
+        <Server :size="17" />
+        <span class="broker-picker-text">
+          <strong>{{ active?.name ?? 'Brokers' }}</strong>
+          <small v-if="active"><i class="broker-dot" :class="active.status.phase"></i>{{ phaseLabel[active.status.phase] }}</small>
+        </span>
+        <ChevronDown :size="15" />
+      </button>
+      <button v-if="active" type="button" class="button secondary connection-toggle" :disabled="busy"
+        :aria-label="active.enabled ? 'Disconnect broker' : 'Connect broker'"
+        :title="active.enabled ? 'Disconnect broker' : 'Connect broker'" @click="toggleConnection"><Power :size="17" /></button>
     </div>
     <div class="top-actions">
-      <span class="live-count"><i :class="{ live: connected }"></i>{{ connected }} connected</span>
-      <label class="theme-control" title="Color theme">
-        <component :is="themeOptions[theme]" :size="17" aria-hidden="true" />
-        <select v-model="theme" aria-label="Color theme">
-          <option value="system">System theme</option>
-          <option value="light">Light theme</option>
-          <option value="dark">Dark theme</option>
-        </select>
+      <label class="theme-switch" title="Dark mode">
+        <input type="checkbox" role="switch" aria-label="Dark mode" :checked="darkTheme"
+          @change="theme = $event.target.checked ? 'dark' : 'light'">
+        <span class="theme-track" aria-hidden="true"><Sun :size="12" /><Moon :size="12" /></span>
       </label>
-      <button type="button" class="button secondary browse-toggle" aria-controls="broker-navigation"
-        :aria-expanded="browseOpen" @click="toggleBrowse"><FolderTree :size="17" /> Browse</button>
-      <button type="button" class="button primary add-broker" aria-label="Add broker" @click="openSettings()">
-        <Plus :size="19" /><span>Add broker</span>
-      </button>
+      <button type="button" class="button secondary browse-toggle" aria-label="Browse topics" aria-controls="broker-navigation"
+        :aria-expanded="browseOpen" @click="toggleBrowse"><FolderTree :size="17" /> <span>Topics</span></button>
     </div>
   </header>
 
   <div class="workspace" :style="{ '--sidebar-size': `${sidebarSize}%` }">
-    <aside id="broker-navigation" class="sidebar" :class="{ 'browse-open': browseOpen }" aria-label="Brokers and topics">
-      <section class="broker-section">
-        <div class="side-heading"><Server :size="17" /><h2>Brokers</h2><span class="side-count">{{ brokers.length }}</span></div>
-        <div v-if="!brokers.length" class="side-empty">{{ initialized ? 'Add a broker to get started.' : 'Loading connections…' }}</div>
-        <div v-for="broker in brokers" :key="broker.id" class="broker-item" :class="{ 'broker-active': broker.id === activeId }">
-          <button type="button" class="broker-select" :aria-pressed="broker.id === activeId" @click="selectBroker(broker.id)">
-            <span class="broker-icon"><Server :size="17" /></span>
-            <span class="broker-info"><strong>{{ broker.name }}</strong><small>{{ address(broker) }}</small></span>
-            <i class="broker-dot" :class="broker.status.phase" :title="phaseLabel[broker.status.phase]"
-              :aria-label="phaseLabel[broker.status.phase]" role="img"></i>
-          </button>
-          <button type="button" class="icon-button broker-settings" :aria-label="`Edit ${broker.name}`" @click="openSettings(broker)"><Settings2 :size="15" /></button>
-        </div>
-      </section>
-
+    <aside id="broker-navigation" class="sidebar" :class="{ 'browse-open': browseOpen }" aria-label="Topics">
       <section class="topics-section">
         <div class="side-heading"><FolderTree :size="17" /><h2>Topic tree</h2><span class="side-count">{{ active?.topics.length ?? 0 }}</span></div>
         <label class="search"><Search :size="16" /><input v-model="filterText" type="search" placeholder="Filter topics…" aria-label="Filter topics"></label>
@@ -491,7 +484,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
       </section>
     </aside>
 
-    <PanelDivider v-model="sidebarSize" label="Resize broker and topic panel" controls="broker-navigation" :min="17" :max="40" />
+    <PanelDivider v-model="sidebarSize" label="Resize topic panel" controls="broker-navigation" :min="17" :max="40" />
 
     <main class="content">
       <div v-if="apiError" class="banner error" role="alert"><CircleAlert :size="17" /> {{ apiError }}. Reconnecting to the workspace…</div>
@@ -500,15 +493,10 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <div class="topic-identity">
             <div class="topic-icon"><Radio :size="21" /></div>
             <div class="topic-title">
-              <p>{{ active.name }}</p>
               <h2 ref="topicHeading" tabindex="-1">{{ topicPath || 'Topic explorer' }}</h2>
             </div>
           </div>
           <div class="topic-actions">
-            <span class="status-tag" :class="active.status.phase"><i></i>{{ phaseLabel[active.status.phase] }}</span>
-            <button type="button" class="button secondary" :disabled="busy" @click="toggleConnection">
-              <Power :size="15" /> {{ active.enabled ? 'Disconnect' : 'Connect' }}
-            </button>
             <button type="button" class="button primary" :disabled="active.status.phase !== 'connected'" @click="openPublish">
               <Send :size="16" /> Publish
             </button>
@@ -547,7 +535,10 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
                 </div>
               </div>
+              <div class="inspector-content">
               <pre class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ format.text || 'Empty payload' }}</template></pre>
+                <PayloadCharts :key="JSON.stringify([activeId, topicPath])" :messages="history" :broker="activeId" :topic="topicPath" />
+              </div>
               <div class="message-meta">
                 <span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span>
                 <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated">Preview truncated</span>
@@ -594,10 +585,33 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
     </form>
   </dialog>
 
-  <dialog ref="formDialog" class="settings-dialog" @cancel.prevent="!busy && formDialog.close()">
+  <dialog ref="brokersDialog" class="settings-dialog" aria-labelledby="brokers-title">
+    <div class="dialog-heading">
+      <h2 id="brokers-title">Brokers</h2>
+      <button type="button" class="icon-button" aria-label="Close brokers" @click="brokersDialog.close()"><X :size="20" /></button>
+    </div>
+    <div class="broker-list">
+        <div v-if="!brokers.length" class="side-empty">{{ initialized ? 'Add a broker to get started.' : 'Loading connections…' }}</div>
+        <div v-for="broker in brokers" :key="broker.id" class="broker-item" :class="{ 'broker-active': broker.id === activeId }">
+          <button type="button" class="broker-select" :aria-pressed="broker.id === activeId" @click="selectBroker(broker.id); brokersDialog.close()">
+            <span class="broker-icon"><Server :size="17" /></span>
+            <span class="broker-info"><strong>{{ broker.name }}</strong><small>{{ address(broker) }}</small></span>
+            <i class="broker-dot" :class="broker.status.phase" :title="phaseLabel[broker.status.phase]"
+              :aria-label="phaseLabel[broker.status.phase]" role="img"></i>
+          </button>
+          <button type="button" class="icon-button broker-settings" :aria-label="`Edit ${broker.name}`" @click="openSettings(broker)"><Settings2 :size="15" /></button>
+        </div>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="button primary" @click="openSettings()"><Plus :size="17" /> Add broker</button>
+    </div>
+  </dialog>
+
+  <dialog ref="formDialog" class="settings-dialog" aria-labelledby="broker-form-title" @cancel.prevent="!busy && formDialog.close()">
     <form v-if="profile" @submit.prevent="saveProfile">
       <div class="dialog-heading">
-        <div><h2>{{ editing ? 'Edit broker' : 'Add broker' }}</h2><p>Connection details for the MQTT backend.</p></div>
+        <h2 id="broker-form-title">{{ editing ? 'Edit broker' : 'Add broker' }}</h2>
         <button type="button" class="icon-button" aria-label="Close broker settings" :disabled="busy" @click="formDialog.close()"><X :size="20" /></button>
       </div>
       <div class="dialog-fields">
