@@ -33,7 +33,7 @@ export function numericSamples(messages) {
 
 export const frame = { left: 67, right: 623, top: 16, bottom: 182 }
 
-export function plotSeries(samplesByTopic, sources, domain) {
+export function plotSeries(samplesByTopic, sources, domain, bounds = frame) {
   const values = []
   let timeStart = Infinity
   let timeEnd = -Infinity
@@ -53,7 +53,7 @@ export function plotSeries(samplesByTopic, sources, domain) {
   const rawHigh = Math.max(...scaled)
   const low = domain?.low ?? (rawLow === rawHigh ? rawLow - 0.05 : rawLow)
   const high = domain?.high ?? (rawLow === rawHigh ? rawHigh + 0.05 : rawHigh)
-  const { left, right, top, bottom } = frame
+  const { left, right, top, bottom } = bounds
   const axis = value => bottom - (value - low) / (high - low) * (bottom - top)
   const y = value => axis(Math.max(low - (high - low) * 1024, Math.min(high + (high - low) * 1024, value / factor)))
   const x = time => timeStart === timeEnd ? (left + right) / 2 : left + (time - timeStart) / (timeEnd - timeStart) * (right - left)

@@ -1,6 +1,6 @@
 <script setup>
-import { computed, ref, useId } from 'vue'
-import { frame, plotSeries, zoomYAxis } from './chartData.js'
+import { computed, ref, useId, watch } from 'vue'
+import { plotSeries, zoomYAxis } from './chartData.js'
 
 const props = defineProps({
   samples: { type: Map, required: true },
@@ -11,8 +11,27 @@ const props = defineProps({
 })
 const clipId = useId()
 const domain = ref(null)
-const plot = computed(() => plotSeries(props.samples, props.sources, domain.value))
+const body = ref(null)
+const width = ref(320)
+const height = ref(140)
+const frame = computed(() => ({
+  left: Math.min(66, width.value * 0.32),
+  right: Math.max(width.value - 9, width.value * 0.55),
+  top: 7,
+  bottom: Math.max(height.value - 21, 8),
+}))
+const plot = computed(() => plotSeries(props.samples, props.sources, domain.value, frame.value))
+watch(body, (element, _, cleanup) => {
+  if (!element) return
+  const observer = new ResizeObserver(([entry]) => {
+    width.value = Math.max(1, entry.contentRect.width)
+    height.value = Math.max(1, entry.contentRect.height)
+  })
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
+})
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 10 })
+const tickNumbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
 const times = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
 const dragging = ref(false)
 let drag
@@ -30,7 +49,7 @@ function axisPosition(svg, clientX, clientY) {
   const matrix = svg.getScreenCTM()
   if (!matrix) return 0.5
   const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse())
-  return (frame.bottom - point.y) / (frame.bottom - frame.top)
+  return (frame.value.bottom - point.y) / (frame.value.bottom - frame.value.top)
 }
 
 function wheel(event) {
@@ -95,9 +114,9 @@ function keyZoom(event) {
 </script>
 
 <template>
-  <div v-if="plot" class="chart-body">
-    <button v-if="domain" type="button" class="text-button chart-reset" aria-label="Reset Y-axis zoom" @click="reset">Reset Y</button>
-    <svg class="chart-plot" :class="{ dragging }" viewBox="0 0 640 215" role="img" tabindex="0"
+  <slot name="header" :zoomed="Boolean(domain)" :reset="reset"></slot>
+  <div v-if="plot" ref="body" class="chart-body">
+    <svg class="chart-plot" :class="{ dragging }" :viewBox="`0 0 ${width} ${height}`" role="img" tabindex="0"
       :aria-label="`Chart ${number}. Scroll or pinch to zoom the Y axis. Drag vertically with a mouse or two fingers to pan. Keyboard: plus or minus to zoom, arrows to pan, zero to reset.`"
       @wheel.prevent="wheel" @touchstart="touch" @touchmove="touch" @touchend="touch" @touchcancel="touch"
       @pointerdown="startDrag" @pointermove="moveDrag" @lostpointercapture="endDrag"
@@ -105,15 +124,15 @@ function keyZoom(event) {
       <defs><clipPath :id="clipId"><rect :x="frame.left - 3" :y="frame.top" :width="frame.right - frame.left + 6" :height="frame.bottom - frame.top" /></clipPath></defs>
       <g v-for="tick in plot.ticks" :key="tick.y">
         <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="tick.y" :y2="tick.y" />
-        <text :x="frame.left - 7" :y="tick.y + 4" text-anchor="end">{{ numbers.format(tick.value) }}</text>
+        <text :x="frame.left - 7" :y="tick.y + 4" text-anchor="end">{{ tickNumbers.format(tick.value) }}</text>
       </g>
       <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="frame.bottom" :y2="frame.bottom" />
-      <text :x="frame.left" y="204">{{ times.format(plot.timeStart) }}</text>
-      <text v-if="plot.timeStart !== plot.timeEnd" :x="frame.right" y="204" text-anchor="end">{{ times.format(plot.timeEnd) }}</text>
+      <text :x="frame.left" :y="frame.bottom + 15">{{ times.format(plot.timeStart) }}</text>
+      <text v-if="plot.timeStart !== plot.timeEnd" :x="frame.right" :y="frame.bottom + 15" text-anchor="end">{{ times.format(plot.timeEnd) }}</text>
       <g :clip-path="`url(#${clipId})`">
         <g v-for="(series, position) in plot.series" :key="position" :class="`chart-${colors[position]}`">
           <path :d="series.line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
-          <circle v-for="(point, i) in series.points" :key="i" :cx="point.x" :cy="point.y" r="3" fill="currentColor">
+          <circle v-for="(point, i) in series.points" :key="i" :cx="point.x" :cy="point.y" r="2.5" fill="currentColor">
             <title>{{ labels[position] }} · {{ numbers.format(point.value) }} · {{ times.format(point.time) }}</title>
           </circle>
         </g>
