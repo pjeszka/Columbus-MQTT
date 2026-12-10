@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, useId, watch } from 'vue'
-import { plotSeries, zoomYAxis } from './chartData.js'
+import { nearestReading, plotSeries, zoomYAxis } from './chartData.js'
 
 const props = defineProps({
   samples: { type: Map, required: true },
@@ -11,6 +11,13 @@ const props = defineProps({
 })
 const clipId = useId()
 const domain = ref(null)
+const timeRange = ref(null)
+const rangeDialog = ref(null)
+const rangeStart = ref('')
+const rangeEnd = ref('')
+const rangeError = ref('')
+const cursorTime = ref(null)
+const pinned = ref(false)
 const body = ref(null)
 const width = ref(320)
 const height = ref(140)
@@ -20,7 +27,7 @@ const frame = computed(() => ({
   top: 7,
   bottom: Math.max(height.value - 21, 8),
 }))
-const plot = computed(() => plotSeries(props.samples, props.sources, domain.value, frame.value))
+const plot = computed(() => plotSeries(props.samples, props.sources, domain.value, frame.value, timeRange.value))
 watch(body, (element, _, cleanup) => {
   if (!element) return
   const observer = new ResizeObserver(([entry]) => {
@@ -33,9 +40,84 @@ watch(body, (element, _, cleanup) => {
 const numbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 10 })
 const tickNumbers = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 })
 const times = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+const pointTimes = computed(() => {
+  const view = plot.value
+  if (!view) return []
+  return [...new Set(view.series.flatMap(series => series.points.map(point => point.time))
+    .filter(time => time >= view.timeStart && time <= view.timeEnd))].sort((a, b) => a - b)
+})
+const inspection = computed(() => {
+  const view = plot.value
+  const time = cursorTime.value
+  if (!view || time === null || time < view.timeStart || time > view.timeEnd) return null
+  const readings = view.series.map((series, index) => ({
+    index, point: nearestReading(series.points, time, view.timeStart, view.timeEnd),
+  })).filter(reading => reading.point)
+  return { time, x: view.timeStart === view.timeEnd ? (frame.value.left + frame.value.right) / 2
+    : frame.value.left + (time - view.timeStart) / (view.timeEnd - view.timeStart) * (frame.value.right - frame.value.left), readings }
+})
+const readingTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 })
+
+function localTimeInput(timestamp) {
+  const date = new Date(timestamp)
+  return new Date(timestamp - date.getTimezoneOffset() * 60000).toISOString().slice(0, -1)
+}
+
+function openRange() {
+  if (!plot.value) return
+  rangeStart.value = localTimeInput(plot.value.timeStart)
+  rangeEnd.value = localTimeInput(Math.max(plot.value.timeStart + 1, plot.value.timeEnd))
+  rangeError.value = ''
+  rangeDialog.value.showModal()
+}
+
+function applyRange() {
+  const start = Date.parse(rangeStart.value)
+  const end = Date.parse(rangeEnd.value)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
+    rangeError.value = 'End time must be after start time.'
+    return
+  }
+  timeRange.value = { start, end }
+  clearInspection()
+  rangeDialog.value.close()
+}
+
+function resetTime() {
+  timeRange.value = null
+  clearInspection()
+  rangeDialog.value.close()
+}
+
+function clearInspection() {
+  pinned.value = false
+  cursorTime.value = null
+}
+
+function inspectAt(event) {
+  if (!plot.value || !pointTimes.value.length) return
+  const point = svgPoint(event.currentTarget, event.clientX, event.clientY)
+  if (!point) return
+  const { left, right, top, bottom } = frame.value
+  if (point.x < left || point.x > right || point.y < top || point.y > bottom) return
+  const { timeStart, timeEnd } = plot.value
+  const time = timeStart + (point.x - left) / (right - left) * (timeEnd - timeStart)
+  cursorTime.value = pointTimes.value.reduce((best, sample) => Math.abs(sample - time) < Math.abs(best - time) ? sample : best)
+}
+
+function selectReading(event) {
+  if (ignoreClick) return
+  if (pinned.value) clearInspection()
+  else {
+    inspectAt(event)
+    pinned.value = cursorTime.value !== null
+  }
+}
+
 const dragging = ref(false)
 let drag
 let pinch
+let ignoreClick = false
 
 function zoom(scale, anchor = 0.5) {
   if (plot.value) domain.value = zoomYAxis(plot.value.domain, scale, anchor)
@@ -45,10 +127,14 @@ function reset() {
   domain.value = null
 }
 
-function axisPosition(svg, clientX, clientY) {
+function svgPoint(svg, clientX, clientY) {
   const matrix = svg.getScreenCTM()
-  if (!matrix) return 0.5
-  const point = new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse())
+  return matrix ? new DOMPoint(clientX, clientY).matrixTransform(matrix.inverse()) : null
+}
+
+function axisPosition(svg, clientX, clientY) {
+  const point = svgPoint(svg, clientX, clientY)
+  if (!point) return 0.5
   return (frame.value.bottom - point.y) / (frame.value.bottom - frame.value.top)
 }
 
@@ -64,6 +150,7 @@ function pan(range, fraction) {
 }
 
 function startDrag(event) {
+  ignoreClick = false
   if (event.pointerType === 'touch' || event.button !== 0 || drag || !plot.value) return
   const svg = event.currentTarget
   drag = { id: event.pointerId, start: axisPosition(svg, event.clientX, event.clientY), range: plot.value.domain }
@@ -71,9 +158,14 @@ function startDrag(event) {
 }
 
 function moveDrag(event) {
-  if (drag?.id !== event.pointerId) return
+  if (drag?.id !== event.pointerId) {
+    if (event.pointerType !== 'touch' && !pinned.value) inspectAt(event)
+    return
+  }
   const offset = drag.start - axisPosition(event.currentTarget, event.clientX, event.clientY)
   if (offset === 0 && !dragging.value) return
+  ignoreClick = true
+  clearInspection()
   dragging.value = true
   pan(drag.range, offset)
 }
@@ -90,6 +182,8 @@ function touch(event) {
     return
   }
   if (event.cancelable) event.preventDefault()
+  ignoreClick = true
+  clearInspection()
   const [first, second] = event.touches
   const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY)
   if (distance < 1) return
@@ -104,6 +198,18 @@ function touch(event) {
 }
 
 function keyZoom(event) {
+  if (event.key === 'Escape') {
+    clearInspection()
+    return
+  }
+  if (['ArrowLeft', 'ArrowRight'].includes(event.key) && pointTimes.value.length) {
+    event.preventDefault()
+    const index = pointTimes.value.indexOf(cursorTime.value)
+    const next = index < 0 ? 0 : Math.max(0, Math.min(pointTimes.value.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)))
+    cursorTime.value = pointTimes.value[next]
+    pinned.value = true
+    return
+  }
   if (!['+', '=', '-', '0', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault()
   if (event.key === '0') reset()
@@ -114,13 +220,13 @@ function keyZoom(event) {
 </script>
 
 <template>
-  <slot name="header" :zoomed="Boolean(domain)" :reset="reset"></slot>
+  <slot name="header" :zoomed="Boolean(domain)" :reset="reset" :open-range="openRange" :has-data="Boolean(plot)"></slot>
   <div v-if="plot" ref="body" class="chart-body">
     <svg class="chart-plot" :class="{ dragging }" :viewBox="`0 0 ${width} ${height}`" role="img" tabindex="0"
-      :aria-label="`Chart ${number}. Scroll or pinch to zoom the Y axis. Drag vertically with a mouse or two fingers to pan. Keyboard: plus or minus to zoom, arrows to pan, zero to reset.`"
+      :aria-label="`Chart ${number}. Scroll or pinch to zoom the Y axis. Drag vertically with a mouse or two fingers to pan. Hover or tap to inspect readings. Left and right arrows step through readings. Keyboard: plus or minus to zoom, arrows to pan, zero to reset.`"
       @wheel.prevent="wheel" @touchstart="touch" @touchmove="touch" @touchend="touch" @touchcancel="touch"
       @pointerdown="startDrag" @pointermove="moveDrag" @lostpointercapture="endDrag"
-      @keydown="keyZoom" @dblclick="reset">
+      @keydown="keyZoom" @dblclick="reset" @click="selectReading" @pointerleave="!pinned && clearInspection()">
       <defs><clipPath :id="clipId"><rect :x="frame.left - 3" :y="frame.top" :width="frame.right - frame.left + 6" :height="frame.bottom - frame.top" /></clipPath></defs>
       <g v-for="tick in plot.ticks" :key="tick.y">
         <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="tick.y" :y2="tick.y" />
@@ -129,6 +235,7 @@ function keyZoom(event) {
       <line class="chart-gridline" :x1="frame.left" :x2="frame.right" :y1="frame.bottom" :y2="frame.bottom" />
       <text :x="frame.left" :y="frame.bottom + 15">{{ times.format(plot.timeStart) }}</text>
       <text v-if="plot.timeStart !== plot.timeEnd" :x="frame.right" :y="frame.bottom + 15" text-anchor="end">{{ times.format(plot.timeEnd) }}</text>
+      <line v-if="inspection" class="chart-cursor" :x1="inspection.x" :x2="inspection.x" :y1="frame.top" :y2="frame.bottom" />
       <g :clip-path="`url(#${clipId})`">
         <g v-for="(series, position) in plot.series" :key="position" :class="`chart-${colors[position]}`">
           <path :d="series.line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
@@ -138,6 +245,16 @@ function keyZoom(event) {
         </g>
       </g>
     </svg>
+    <div v-if="inspection?.readings.length" class="chart-readings"
+      :class="{ 'chart-readings-left': inspection.x > width / 2 }">
+      <strong>{{ readingTime.format(inspection.time) }}</strong>
+      <ul>
+        <li v-for="{ index, point } in inspection.readings" :key="index" :class="`chart-${colors[index]}`" :title="labels[index]">
+          <span>{{ labels[index] }}</span><b>{{ numbers.format(point.value) }}</b>
+          <time v-if="point.time !== inspection.time">{{ readingTime.format(point.time) }}</time>
+        </li>
+      </ul>
+    </div>
   </div>
   <p v-else class="chart-empty">Waiting for numeric values from the selected fields.</p>
   <ul class="chart-legend">
@@ -146,4 +263,19 @@ function keyZoom(event) {
       <strong v-if="plot?.series[position].latest !== undefined">{{ numbers.format(plot.series[position].latest) }}</strong>
     </li>
   </ul>
+  <dialog ref="rangeDialog" class="settings-dialog" aria-label="Chart time range">
+    <form @submit.prevent="applyRange">
+      <div class="dialog-heading"><h2>Chart time range</h2></div>
+      <div class="form-fields">
+        <label>Start time<input v-model="rangeStart" required type="datetime-local" step="0.001"></label>
+        <label>End time<input v-model="rangeEnd" required type="datetime-local" step="0.001"></label>
+        <p v-if="rangeError" role="alert">{{ rangeError }}</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="button secondary" @click="resetTime">Fit available data</button>
+        <button type="button" class="button secondary" @click="rangeDialog.close()">Cancel</button>
+        <button class="button primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
 </template>

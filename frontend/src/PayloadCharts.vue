@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, shallowReactive, watch } from 'vue'
-import { Pencil, RotateCcw, Trash2 } from '@lucide/vue'
+import { CalendarRange, Pencil, RotateCcw, Trash2 } from '@lucide/vue'
 import { fieldLabel, numericSamples } from './chartData.js'
 import ChartPlot from './ChartPlot.vue'
 
@@ -129,10 +129,11 @@ defineExpose({ edit, refresh, canAdd: computed(() => charts.value.length < maxCh
     <article v-for="(sources, index) in charts" :key="index" class="chart-card">
       <ChartPlot :key="JSON.stringify(sources)" :samples="samplesByTopic" :sources="sources.map(source)"
         :labels="sources.map(seriesLabel)" :colors="seriesColors" :number="index + 1">
-        <template #header="{ zoomed, reset }">
+        <template #header="{ zoomed, reset, openRange, hasData }">
           <div class="chart-card-heading">
             <h5>Chart {{ index + 1 }}</h5>
             <div class="inspect-actions">
+                  <button type="button" class="icon-button" aria-label="Chart time range" title="Chart time range" :disabled="!hasData" @click="openRange"><CalendarRange :size="15" /></button>
               <button type="button" class="icon-button" aria-label="Reset Y-axis zoom" title="Reset Y-axis zoom"
                 :disabled="!zoomed" @click="reset"><RotateCcw :size="15" /></button>
               <button type="button" class="icon-button" :aria-label="`Edit chart ${index + 1}`" @click="edit(index)"><Pencil :size="15" /></button>

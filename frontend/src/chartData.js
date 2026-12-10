@@ -33,7 +33,7 @@ export function numericSamples(messages) {
 
 export const frame = { left: 67, right: 623, top: 16, bottom: 182 }
 
-export function plotSeries(samplesByTopic, sources, domain, bounds = frame) {
+export function plotSeries(samplesByTopic, sources, domain, bounds = frame, timeRange) {
   const values = []
   let timeStart = Infinity
   let timeEnd = -Infinity
@@ -47,6 +47,11 @@ export function plotSeries(samplesByTopic, sources, domain, bounds = frame) {
     }
   }
   if (!values.length) return null
+  const availableTime = { start: timeStart, end: timeEnd }
+  if (timeRange) {
+    timeStart = timeRange.start
+    timeEnd = timeRange.end
+  }
   const factor = domain?.factor ?? (Math.max(...values.map(Math.abs)) || 1)
   const scaled = values.map(value => value / factor)
   const rawLow = Math.min(...scaled)
@@ -78,7 +83,7 @@ export function plotSeries(samplesByTopic, sources, domain, bounds = frame) {
     }
     return { line, points, latest: points.at(-1)?.value }
   })
-  return { ticks, series, timeStart, timeEnd, domain: { factor, low, high } }
+  return { ticks, series, timeStart, timeEnd, availableTime, domain: { factor, low, high } }
 }
 
 export function zoomYAxis({ factor, low, high }, scale, anchor) {
@@ -87,4 +92,13 @@ export function zoomYAxis({ factor, low, high }, scale, anchor) {
   const minSpan = Math.min(span, Math.max(1, Math.abs(center)) * 1e-10)
   const next = Math.max(minSpan, Math.min(20, span * scale))
   return { factor, low: center - next * anchor, high: center + next * (1 - anchor) }
+}
+
+export function nearestReading(points, time, start, end) {
+  let nearest
+  for (const point of points) {
+    if (point.time < start || point.time > end) continue
+    if (!nearest || Math.abs(point.time - time) < Math.abs(nearest.time - time)) nearest = point
+  }
+  return nearest
 }
