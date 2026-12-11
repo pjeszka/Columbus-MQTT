@@ -496,6 +496,7 @@ i { display: inline-block; flex-shrink: 0; }
   .history-list { height: min(43dvh, 270px); }
   .message-row { min-height: 44px; }
   .inspector { height: auto; min-height: 195px; grid-template-rows: auto minmax(0, 1fr) auto; border-top: 0; }
+  .inspector-content { max-height: 65dvh; }
   .inspect-actions .icon-button, .inspect-actions .text-button { min-width: 44px; min-height: 44px; }
 
   .form-fields .check { min-height: 44px; }
@@ -515,8 +516,9 @@ i { display: inline-block; flex-shrink: 0; }
   .credential-fields { grid-template-columns: 1fr; }
 }
 
-.inspector-content { min-height: 0; min-width: 0; overflow: auto; background: var(--field); }
-.inspector-content .payload-code { overflow: visible; }
+.inspector-content { min-height: 0; min-width: 0; overflow: auto; overflow-anchor: none; background: var(--field); }
+.inspector-content:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.inspector-content .payload-code { overflow: visible; line-height: 23px; white-space: pre; overflow-wrap: normal; }
 .payload-code { min-height: 120px; }
 .payload-charts { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .chart-grid {

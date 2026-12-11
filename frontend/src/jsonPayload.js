@@ -66,8 +66,21 @@ export function formatLargeJson(text) {
   }).replace(/([\[{])\n[ \t]*\n([ \t]*[}\]])/g, '$1$2')
 }
 
-// Scan from the document start so a page beginning inside a string keeps its color.
-export function highlightJsonPage(text, start, end) {
+const checkpointSize = 8 * 1024
+const jsonSyntax = () => /"(?:[^"\\]|\\.)*"|[{}\[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/gs
+
+// Keep token boundaries so scrolling can color a range without rescanning the prefix.
+export function indexJsonTokens(text) {
+  const checkpoints = []
+  const tokens = jsonSyntax()
+  let token
+  while ((token = tokens.exec(text))) {
+    while (checkpoints.length * checkpointSize < tokens.lastIndex) checkpoints.push(token.index)
+  }
+  return checkpoints
+}
+
+export function highlightJsonRange(text, start, end, checkpoints) {
   const spans = []
   function add(from, to, type) {
     const value = text.slice(Math.max(from, start), Math.min(to, end))
@@ -78,8 +91,10 @@ export function highlightJsonPage(text, start, end) {
   }
 
   let previous = start
-  const tokens = /"(?:[^"\\]|\\.)*"|[{}\[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/gs
-  for (const token of text.matchAll(tokens)) {
+  const tokens = jsonSyntax()
+  tokens.lastIndex = checkpoints[Math.floor(start / checkpointSize)] ?? text.length
+  let token
+  while ((token = tokens.exec(text))) {
     const from = token.index
     if (from >= end) break
     const to = from + token[0].length

@@ -15,10 +15,10 @@ use uuid::Uuid;
 use crate::Profile;
 
 const MAX_TOPICS: usize = 512;
-const MAX_MESSAGES: usize = 256;
+const MESSAGES_PER_TOPIC: usize = 10;
 const MAX_PREVIEW_BYTES: usize = 8192;
 const MAX_INCOMING_PACKET_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FULL_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FULL_PAYLOAD_BYTES: usize = 96 * 1024 * 1024;
 pub const MAX_PACKET_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Serialize)]
@@ -178,10 +178,9 @@ fn start(
 pub struct Feed {
     total: u64,
     topics: BTreeMap<String, Topic>,
-    messages: VecDeque<Message>,
-    latest: BTreeMap<String, Message>,
+    messages: BTreeMap<String, VecDeque<Message>>,
     retained: BTreeMap<String, Message>,
-    full_payloads: VecDeque<(u64, Bytes)>,
+    full_payloads: BTreeMap<u64, Bytes>,
     full_payload_bytes: usize,
 }
 
@@ -215,9 +214,12 @@ impl Feed {
             if let Some(oldest) = self.topics.values().min_by_key(|topic| &topic.latest_at) {
                 let path = oldest.path.clone();
                 self.topics.remove(&path);
-                self.latest.remove(&path);
-                self.retained.remove(&path);
-                self.messages.retain(|message| message.topic != path);
+                for message in self.messages.remove(&path).into_iter().flatten() {
+                    self.remove_full_payload(message.id);
+                }
+                if let Some(message) = self.retained.remove(&path) {
+                    self.remove_full_payload(message.id);
+                }
             }
         }
         let topic = self
@@ -246,9 +248,6 @@ impl Feed {
                 "base64",
             ),
         };
-        if self.messages.len() == MAX_MESSAGES {
-            self.messages.pop_front();
-        }
         let message = Message {
             id: self.total,
             topic: packet.topic,
@@ -260,52 +259,80 @@ impl Feed {
             encoding,
             truncated: bytes > MAX_PREVIEW_BYTES,
         };
-        self.latest.insert(message.topic.clone(), message.clone());
+        let topic = message.topic.clone();
+        let history = self.messages.entry(topic.clone()).or_default();
+        let expired = if history.len() == MESSAGES_PER_TOPIC {
+            history.pop_front()
+        } else {
+            None
+        };
+        let mut replaced_retained = None;
         if message.retain {
-            self.retained.insert(message.topic.clone(), message.clone());
+            replaced_retained = self.retained.insert(topic.clone(), message.clone());
         }
-        if message.truncated {
-            self.store_full_payload(message.id, packet.payload);
+        let id = message.id;
+        let truncated = message.truncated;
+        history.push_back(message);
+        for message in expired.into_iter().chain(replaced_retained) {
+            if !self.messages[&topic]
+                .iter()
+                .any(|entry| entry.id == message.id)
+                && !self
+                    .retained
+                    .get(&topic)
+                    .is_some_and(|entry| entry.id == message.id)
+            {
+                self.remove_full_payload(message.id);
+            }
         }
-        self.messages.push_back(message);
+        if truncated {
+            self.store_full_payload(&topic, id, packet.payload);
+        }
     }
 
-    fn store_full_payload(&mut self, id: u64, payload: Bytes) {
-        let over_limit = |feed: &Self| {
-            feed.full_payload_bytes + payload.len() > MAX_FULL_PAYLOAD_BYTES
-                || feed.full_payloads.len() >= MAX_TOPICS + MAX_MESSAGES
-        };
+    fn store_full_payload(&mut self, topic: &str, id: u64, payload: Bytes) {
+        let over_limit =
+            |feed: &Self| feed.full_payload_bytes + payload.len() > MAX_FULL_PAYLOAD_BYTES;
         if over_limit(self) {
             // Prefer discarding older messages from busy topics over the last
             // message on a quiet topic or the broker's retained replay.
             let keep: HashSet<_> = self
-                .latest
+                .messages
                 .values()
+                .filter_map(VecDeque::back)
                 .chain(self.retained.values())
                 .filter(|message| message.truncated)
                 .map(|message| message.id)
                 .collect();
+            let same_topic: HashSet<_> = self.messages[topic]
+                .iter()
+                .map(|message| message.id)
+                .collect();
             while over_limit(self) {
-                let position = self
+                let oldest = self
                     .full_payloads
-                    .iter()
-                    .position(|(id, _)| !keep.contains(id))
-                    .unwrap_or(0);
-                let Some((_, oldest)) = self.full_payloads.remove(position) else {
+                    .keys()
+                    .find(|id| same_topic.contains(id) && !keep.contains(id))
+                    .or_else(|| self.full_payloads.keys().find(|id| !keep.contains(id)))
+                    .or_else(|| self.full_payloads.keys().next());
+                let Some(&oldest) = oldest else {
                     return;
                 };
-                self.full_payload_bytes -= oldest.len();
+                self.remove_full_payload(oldest);
             }
         }
         self.full_payload_bytes += payload.len();
-        self.full_payloads.push_back((id, payload));
+        self.full_payloads.insert(id, payload);
+    }
+
+    fn remove_full_payload(&mut self, id: u64) {
+        if let Some(payload) = self.full_payloads.remove(&id) {
+            self.full_payload_bytes -= payload.len();
+        }
     }
 
     pub fn full_payload(&self, id: u64) -> Option<Bytes> {
-        self.full_payloads
-            .iter()
-            .find(|(message_id, _)| *message_id == id)
-            .map(|(_, payload)| payload.clone())
+        self.full_payloads.get(&id).cloned()
     }
 
     pub fn topics(&self) -> Vec<Topic> {
@@ -315,18 +342,13 @@ impl Feed {
     pub fn history(&self, topic: &str) -> Vec<Message> {
         let mut history: Vec<_> = self
             .messages
-            .iter()
-            .rev()
-            .filter(|message| message.topic == topic)
-            .take(60)
+            .get(topic)
+            .into_iter()
+            .flat_map(|messages| messages.iter().rev())
             .cloned()
             .collect();
-        if history.is_empty() {
-            history.extend(self.latest.get(topic).cloned());
-        }
         if let Some(retained) = self.retained.get(topic) {
             if !history.iter().any(|message| message.id == retained.id) {
-                history.truncate(59);
                 history.push(retained.clone());
             }
         }
@@ -339,18 +361,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quiet_topic_keeps_its_latest_order_after_telemetry_overwrites_history() {
+    fn quiet_topic_keeps_ten_orders_when_another_topic_is_busy() {
         let mut feed = Feed::default();
         let topic = "test/agv/order";
         let order = vec![b'o'; MAX_PREVIEW_BYTES + 128];
-        feed.record(rumqttc::Publish::new(
-            topic,
-            QoS::AtLeastOnce,
-            order.clone(),
-        ));
+        for _ in 0..12 {
+            feed.record(rumqttc::Publish::new(
+                topic,
+                QoS::AtLeastOnce,
+                order.clone(),
+            ));
+        }
 
         let telemetry = vec![b't'; 192 * 1024];
-        for _ in 0..MAX_MESSAGES {
+        for _ in 0..270 {
             feed.record(rumqttc::Publish::new(
                 "test/agv/state",
                 QoS::AtMostOnce,
@@ -359,9 +383,15 @@ mod tests {
         }
 
         let history = feed.history(topic);
-        assert_eq!(history.len(), 1);
-        assert!(history[0].truncated);
-        assert_eq!(feed.full_payload(history[0].id).unwrap().as_ref(), order);
+        assert_eq!(
+            history.iter().map(|message| message.id).collect::<Vec<_>>(),
+            (3..=12).rev().collect::<Vec<_>>()
+        );
+        for message in history {
+            assert!(message.truncated);
+            assert_eq!(feed.full_payload(message.id).unwrap().as_ref(), order);
+        }
+        assert_eq!(feed.full_payloads.len(), 2 * MESSAGES_PER_TOPIC);
         assert!(feed.full_payload_bytes <= MAX_FULL_PAYLOAD_BYTES);
     }
 
@@ -370,18 +400,23 @@ mod tests {
         let mut feed = Feed::default();
         let topic = "test/large";
         let payload = vec![b'x'; MAX_INCOMING_PACKET_BYTES - 1024];
-        for _ in 0..5 {
-            feed.record(rumqttc::Publish::new(
-                topic,
-                QoS::AtLeastOnce,
-                payload.clone(),
-            ));
+        for other_topic in [topic, "test/other"] {
+            for _ in 0..MESSAGES_PER_TOPIC {
+                feed.record(rumqttc::Publish::new(
+                    other_topic,
+                    QoS::AtLeastOnce,
+                    payload.clone(),
+                ));
+            }
         }
         let history = feed.history(topic);
         assert!(history[0].truncated);
         assert_eq!(history[0].payload.len(), MAX_PREVIEW_BYTES);
         assert_eq!(feed.full_payload(history[0].id).unwrap().as_ref(), payload);
-        assert!(feed.full_payload(history[4].id).is_none());
+        assert!(feed.full_payload(history[9].id).is_some());
+        let other_history = feed.history("test/other");
+        assert!(feed.full_payload(other_history[0].id).is_some());
+        assert!(feed.full_payload(other_history[9].id).is_none());
         assert!(feed.full_payload_bytes <= MAX_FULL_PAYLOAD_BYTES);
     }
 
@@ -394,12 +429,12 @@ mod tests {
         feed.record(replay);
         assert_eq!(feed.history(topic).len(), 1);
 
-        for _ in 0..MAX_MESSAGES {
+        for _ in 0..270 {
             feed.record(rumqttc::Publish::new(topic, QoS::AtLeastOnce, "live"));
         }
 
         let history = feed.history(topic);
-        assert_eq!(history.len(), 60);
+        assert_eq!(history.len(), MESSAGES_PER_TOPIC + 1);
         assert_eq!(history[0].payload, "live");
         assert_eq!(history.last().unwrap().payload, "stored");
         assert!(history.last().unwrap().retain);
