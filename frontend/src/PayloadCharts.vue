@@ -1,11 +1,10 @@
 <script setup>
 import { computed, onMounted, ref, shallowReactive, watch } from 'vue'
 import { CalendarRange, Pencil, RotateCcw, Trash2 } from '@lucide/vue'
-import { fieldLabel, numericSamples } from './chartData.js'
+import { fieldLabel, numericSample } from './chartData.js'
 import ChartPlot from './ChartPlot.vue'
 
 const props = defineProps({
-  messages: { type: Array, required: true },
   broker: { type: String, required: true },
   topic: { type: String, required: true },
   topics: { type: Array, required: true },
@@ -59,18 +58,17 @@ watch(charts, (value) => {
   try { localStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* Keep the current charts. */ }
 }, { immediate: true })
 
-const activeSamples = computed(() => numericSamples(props.messages))
-const samplesByTopic = computed(() => {
-  const samples = new Map([...cache].map(([topic, entry]) => [topic, entry.samples]))
-  samples.set(props.topic, activeSamples.value)
-  return samples
+const samplesByTopic = computed(() => new Map([...cache].map(([topic, entry]) => [topic, entry.samples])))
+const fields = computed(() => {
+  const paths = new Set()
+  for (const { fields } of cache.get(editTopic.value)?.samples ?? []) {
+    for (const path of fields.keys()) paths.add(path)
+  }
+  return [...paths].map(path => ({
+    value: JSON.stringify([editTopic.value, path]),
+    label: fieldLabel(path),
+  })).sort((a, b) => a.label.localeCompare(b.label))
 })
-const fields = computed(() => [...new Set(
-  samplesByTopic.value.get(editTopic.value)?.flatMap(sample => [...sample.fields.keys()]) ?? [],
-)].map(path => ({
-  value: JSON.stringify([editTopic.value, path]),
-  label: fieldLabel(path),
-})).sort((a, b) => a.label.localeCompare(b.label)))
 const filtered = computed(() => fields.value.filter(field => field.label.toLowerCase().includes(search.value.trim().toLowerCase())))
 async function refresh() {
   const needed = new Set(charts.value.flat().map(value => source(value).topic))
@@ -79,13 +77,19 @@ async function refresh() {
     if (!needed.has(topic)) cache.delete(topic)
   }
   await Promise.all(props.topics.map(async ({ path, count, latest_at }) => {
-    if (!needed.has(path) || path === props.topic || fetching.has(path)) return
+    if (!needed.has(path) || fetching.has(path)) return
     const revision = `${count}:${latest_at}`
-    if (cache.get(path)?.revision === revision) return
+    const previous = cache.get(path)
+    if (previous?.revision === revision) return
     fetching.add(path)
     try {
-      const messages = await props.loadHistory(props.broker, path)
-      cache.set(path, { samples: numericSamples(messages), revision })
+      const { generation, oldest_id, samples } = await props.loadHistory(props.broker, path, previous)
+      const firstNewSecond = Math.floor((samples[0]?.time ?? Infinity) / 1000)
+      const kept = generation === previous?.generation && oldest_id !== null
+        ? previous.samples.filter(sample => sample.id >= oldest_id && Math.floor(sample.time / 1000) < firstNewSecond)
+        : []
+      const updated = [...kept, ...samples.map(numericSample)]
+      cache.set(path, { samples: updated, revision, generation, after: updated.at(-1)?.id ?? 0 })
     } catch { /* Retry on the next workspace refresh. */ }
     finally { fetching.delete(path) }
   }))
@@ -112,6 +116,7 @@ function save() {
 
 function remove(index) {
   charts.value = charts.value.filter((_, position) => position !== index)
+  refresh()
 }
 
 watch(editTopic, () => {

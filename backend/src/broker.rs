@@ -12,7 +12,7 @@ use serde::Serialize;
 use tokio::{task::JoinHandle, time::sleep};
 use uuid::Uuid;
 
-use crate::Profile;
+use crate::{Profile, chart_history::ChartHistory};
 
 const MAX_TOPICS: usize = 512;
 const MESSAGES_PER_TOPIC: usize = 10;
@@ -180,6 +180,7 @@ pub struct Feed {
     topics: BTreeMap<String, Topic>,
     messages: BTreeMap<String, VecDeque<Message>>,
     retained: BTreeMap<String, Message>,
+    pub charts: ChartHistory,
     full_payloads: BTreeMap<u64, Bytes>,
     full_payload_bytes: usize,
 }
@@ -209,11 +210,13 @@ impl Feed {
         if packet.topic.len() > crate::MAX_TOPIC_BYTES {
             return;
         }
-        let received_at = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let now = Utc::now();
+        let received_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
         if self.topics.len() == MAX_TOPICS && !self.topics.contains_key(&packet.topic) {
             if let Some(oldest) = self.topics.values().min_by_key(|topic| &topic.latest_at) {
                 let path = oldest.path.clone();
                 self.topics.remove(&path);
+                self.charts.remove(&path);
                 for message in self.messages.remove(&path).into_iter().flatten() {
                     self.remove_full_payload(message.id);
                 }
@@ -272,6 +275,10 @@ impl Feed {
         }
         let id = message.id;
         let truncated = message.truncated;
+        let chart_payload =
+            (!truncated && message.encoding == "utf8").then_some(message.payload.as_str());
+        self.charts
+            .record(&topic, id, now.timestamp_millis(), chart_payload);
         history.push_back(message);
         for message in expired.into_iter().chain(replaced_retained) {
             if !self.messages[&topic]

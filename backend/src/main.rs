@@ -1,4 +1,5 @@
 mod broker;
+mod chart_history;
 
 use std::{
     collections::BTreeMap,
@@ -375,6 +376,35 @@ async fn history(
     Ok(Json(messages))
 }
 
+#[derive(Deserialize)]
+struct ChartHistoryQuery {
+    topic: String,
+    generation: Option<Uuid>,
+    after: Option<u64>,
+}
+
+async fn chart_history(
+    State(state): State<Shared>,
+    RoutePath(id): RoutePath<Uuid>,
+    Query(query): Query<ChartHistoryQuery>,
+) -> Result<Json<chart_history::ChartHistoryPage>, ApiError> {
+    let feed = {
+        let workspace = state.lock().unwrap();
+        workspace
+            .brokers
+            .get(&id)
+            .ok_or_else(ApiError::missing)?
+            .feed
+            .clone()
+    };
+    let history = feed
+        .lock()
+        .unwrap()
+        .charts
+        .read(&query.topic, query.generation, query.after);
+    Ok(Json(history))
+}
+
 async fn full_payload(
     State(state): State<Shared>,
     RoutePath((broker_id, message_id)): RoutePath<(Uuid, u64)>,
@@ -479,6 +509,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/brokers/{id}", axum::routing::put(edit).delete(remove))
         .route("/brokers/{id}/enabled", post(connect))
         .route("/brokers/{id}/history", get(history))
+        .route("/brokers/{id}/chart-history", get(chart_history))
         .route(
             "/brokers/{id}/messages/{message_id}/payload",
             get(full_payload),

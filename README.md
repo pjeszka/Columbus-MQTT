@@ -34,6 +34,7 @@ Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configur
 - Each broker uses its own subscription filter. The default `#` receives regular topics. Use `$SYS/#` in a profile to inspect broker statistics. A topic appears when at least one message has arrived on it.
 - Profiles and their connect/disconnect settings persist in the Compose volume. The workspace shares these profiles with everyone who can reach the UI. Saved broker passwords are stored in the backend volume in an owner-readable file. Keep the workspace behind trusted access controls.
 - Message history is in memory. Each profile tracks up to 512 topics and keeps the latest 10 messages for each topic plus its most recent retained replay when available. History previews show up to 8 KiB and display binary data as Base64. Incoming MQTT packets can be up to 8 MiB. The inspector scrolls through the full JSON and lets you download larger payloads while they remain in the per-broker 96 MiB full-payload cache.
+- Charts use a separate in-memory history of up to 30 minutes per topic, within a 16 MiB budget per broker. Charts can read numeric fields from JSON payloads up to 8 KiB and keep the latest arrival per topic per second. Use **Chart time range** to fit the recorded data, choose a rolling window, or enter custom dates.
 
 ## Demo
 

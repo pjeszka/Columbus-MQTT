@@ -13,6 +13,7 @@ const clipId = useId()
 const domain = ref(null)
 const timeRange = ref(null)
 const rangeDialog = ref(null)
+const rangeMode = ref('custom')
 const rangeStart = ref('')
 const rangeEnd = ref('')
 const rangeError = ref('')
@@ -65,6 +66,7 @@ function localTimeInput(timestamp) {
 
 function openRange() {
   if (!plot.value) return
+  rangeMode.value = timeRange.value?.duration ?? 'custom'
   rangeStart.value = localTimeInput(plot.value.timeStart)
   rangeEnd.value = localTimeInput(Math.max(plot.value.timeStart + 1, plot.value.timeEnd))
   rangeError.value = ''
@@ -72,6 +74,12 @@ function openRange() {
 }
 
 function applyRange() {
+  if (rangeMode.value !== 'custom') {
+    timeRange.value = { duration: rangeMode.value }
+    clearInspection()
+    rangeDialog.value.close()
+    return
+  }
   const start = Date.parse(rangeStart.value)
   const end = Date.parse(rangeEnd.value)
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
@@ -239,7 +247,7 @@ function keyZoom(event) {
       <g :clip-path="`url(#${clipId})`">
         <g v-for="(series, position) in plot.series" :key="position" :class="`chart-${colors[position]}`">
           <path :d="series.line" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" />
-          <circle v-for="(point, i) in series.points" :key="i" :cx="point.x" :cy="point.y" r="2.5" fill="currentColor">
+          <circle v-for="(point, i) in series.markers" :key="i" :cx="point.x" :cy="point.y" r="2.5" fill="currentColor">
             <title>{{ labels[position] }} · {{ numbers.format(point.value) }} · {{ times.format(point.time) }}</title>
           </circle>
         </g>
@@ -267,8 +275,18 @@ function keyZoom(event) {
     <form @submit.prevent="applyRange">
       <div class="dialog-heading"><h2>Chart time range</h2></div>
       <div class="form-fields">
-        <label>Start time<input v-model="rangeStart" required type="datetime-local" step="0.001"></label>
-        <label>End time<input v-model="rangeEnd" required type="datetime-local" step="0.001"></label>
+        <p v-if="plot">Available data from {{ readingTime.format(plot.availableTime.start) }} to {{ readingTime.format(plot.availableTime.end) }}</p>
+        <label>Window<select v-model="rangeMode" @change="rangeError = ''">
+          <option value="custom">Custom dates</option>
+          <option :value="60_000">Last minute</option>
+          <option :value="5 * 60_000">Last 5 minutes</option>
+          <option :value="15 * 60_000">Last 15 minutes</option>
+          <option :value="30 * 60_000">Last 30 minutes</option>
+        </select></label>
+        <template v-if="rangeMode === 'custom'">
+          <label>Start time<input v-model="rangeStart" required type="datetime-local" step="0.001"></label>
+          <label>End time<input v-model="rangeEnd" required type="datetime-local" step="0.001"></label>
+        </template>
         <p v-if="rangeError" role="alert">{{ rangeError }}</p>
       </div>
       <div class="dialog-footer">

@@ -309,6 +309,15 @@ function fetchTopicHistory(id, topic) {
   return request(`/brokers/${id}/history?topic=${encodeURIComponent(topic)}`)
 }
 
+function fetchChartHistory(id, topic, cursor) {
+  const query = new URLSearchParams({ topic })
+  if (cursor) {
+    query.set('generation', cursor.generation)
+    query.set('after', cursor.after)
+  }
+  return request(`/brokers/${id}/chart-history?${query}`)
+}
+
 async function refreshHistory() {
   const id = activeId.value
   const topic = topicPath.value
@@ -646,8 +655,8 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <div v-else class="empty-state"><Radio :size="24" /><strong>{{ topicPath ? 'No recent messages' : 'Choose a topic' }}</strong><span>{{ topicPath ? 'Incoming messages for this topic will appear here.' : 'Browse topics to inspect their messages.' }}</span></div>
           </section>
           <PanelDivider v-if="chartsVisible" v-model="chartsSize" label="Resize charts panel" controls="charts-pane" :min="20" :max="50" horizontal reverse />
-          <PayloadCharts :key="activeId" ref="chartsPanel" :messages="history" :broker="activeId" :topic="topicPath"
-            :topics="active.topics" :load-history="fetchTopicHistory" @visibility="chartsVisible = $event" />
+          <PayloadCharts :key="activeId" ref="chartsPanel" :broker="activeId" :topic="topicPath"
+            :topics="active.topics" :load-history="fetchChartHistory" @visibility="chartsVisible = $event" />
         </div>
 
       </template>

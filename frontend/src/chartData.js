@@ -6,29 +6,27 @@ export function fieldLabel(path) {
   }, '$')
 }
 
-export function numericSamples(messages) {
-  return [...messages].reverse().map(message => {
-    const time = Date.parse(message.received_at)
-    const fields = new Map()
-    if (message.truncated || message.encoding !== 'utf8' || !Number.isFinite(time)) return { time, fields }
-    let root
-    try { root = JSON.parse(message.payload) } catch { return { time, fields } }
-    const nodes = [{ value: root, parent: null }]
-    while (nodes.length) {
-      const node = nodes.pop()
-      if (Number.isFinite(node.value)) {
-        const path = []
-        for (let cursor = node; cursor.parent; cursor = cursor.parent) path.push(cursor.key)
-        fields.set(JSON.stringify(path.reverse()), node.value)
-      } else if (node.value && typeof node.value === 'object') {
-        const array = Array.isArray(node.value)
-        for (const [key, value] of Object.entries(node.value)) {
-          nodes.push({ value, key: array ? Number(key) : key, parent: node })
-        }
+export function numericSample({ id, time, payload }) {
+  const fields = new Map()
+  const sample = { id, time, fields }
+  if (payload === null) return sample
+  let root
+  try { root = JSON.parse(payload) } catch { return sample }
+  const nodes = [{ value: root, parent: null }]
+  while (nodes.length) {
+    const node = nodes.pop()
+    if (Number.isFinite(node.value)) {
+      const path = []
+      for (let cursor = node; cursor.parent; cursor = cursor.parent) path.push(cursor.key)
+      fields.set(JSON.stringify(path.reverse()), node.value)
+    } else if (node.value && typeof node.value === 'object') {
+      const array = Array.isArray(node.value)
+      for (const [key, value] of Object.entries(node.value)) {
+        nodes.push({ value, key: array ? Number(key) : key, parent: node })
       }
     }
-    return { time, fields }
-  }).filter(sample => Number.isFinite(sample.time))
+  }
+  return sample
 }
 
 export const frame = { left: 67, right: 623, top: 16, bottom: 182 }
@@ -48,7 +46,9 @@ export function plotSeries(samplesByTopic, sources, domain, bounds = frame, time
   }
   if (!values.length) return null
   const availableTime = { start: timeStart, end: timeEnd }
-  if (timeRange) {
+  if (timeRange?.duration) {
+    timeStart = timeEnd - timeRange.duration
+  } else if (timeRange) {
     timeStart = timeRange.start
     timeEnd = timeRange.end
   }
@@ -76,12 +76,15 @@ export function plotSeries(samplesByTopic, sources, domain, bounds = frame, time
         continuous = false
         continue
       }
-      const point = { x: x(sample.time), y: y(value), value, time: sample.time }
+      const point = { x: x(sample.time), y: y(value), value, time: sample.time, isolated: !continuous }
       line += `${continuous ? 'L' : 'M'}${point.x},${point.y} `
+      if (continuous) points.at(-1).isolated = false
       continuous = true
       points.push(point)
     }
-    return { line, points, latest: points.at(-1)?.value }
+    const visible = points.filter(point => point.time >= timeStart && point.time <= timeEnd)
+    const markers = visible.length <= 120 ? visible : visible.filter(point => point.isolated)
+    return { line, points, markers, latest: points.at(-1)?.value }
   })
   return { ticks, series, timeStart, timeEnd, availableTime, domain: { factor, low, high } }
 }
