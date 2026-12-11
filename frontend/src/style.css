@@ -586,3 +586,4 @@ i { display: inline-block; flex-shrink: 0; }
 :root[data-pointer-focus] :focus,
 :root[data-pointer-focus] .search:focus-within,
 :root[data-pointer-focus] .theme-switch input:focus-visible + .theme-track { outline: none; }
+.retained-label { color: var(--accent); }

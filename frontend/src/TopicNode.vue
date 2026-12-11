@@ -5,12 +5,12 @@ import { ChevronRight, Folder, FolderOpen, Radio } from '@lucide/vue'
 const props = defineProps({
   node: { type: Object, required: true },
   selected: { type: String, default: '' },
-  closed: { type: Set, required: true },
+  expanded: { type: Set, required: true },
   filtering: Boolean,
 })
 defineEmits(['select', 'toggle'])
 
-const collapsed = computed(() => !props.filtering && props.closed.has(props.node.path))
+const collapsed = computed(() => !props.filtering && !props.expanded.has(props.node.path))
 const receiving = computed(() => props.node.recent || (collapsed.value && props.node.branchRecent))
 </script>
 
@@ -34,7 +34,7 @@ const receiving = computed(() => props.node.recent || (collapsed.value && props.
     </div>
     <ul v-if="node.children.length && (!collapsed)" class="tree-children">
       <TopicNode v-for="child in node.children" :key="child.path" :node="child"
-        :selected="selected" :closed="closed" :filtering="filtering"
+        :selected="selected" :expanded="expanded" :filtering="filtering"
         @select="$emit('select', $event)" @toggle="$emit('toggle', $event)" />
     </ul>
   </li>

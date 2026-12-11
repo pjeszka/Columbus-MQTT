@@ -133,6 +133,7 @@ fn start(
         loop {
             match events.poll().await {
                 Ok(Event::Incoming(Incoming::ConnAck(_))) => {
+                    feed.lock().unwrap().retained.clear();
                     set_status(&status, Phase::Connecting, "Subscribing to topics");
                     if worker_client
                         .try_subscribe(&filter, QoS::ExactlyOnce)
@@ -175,6 +176,7 @@ pub struct Feed {
     total: u64,
     topics: BTreeMap<String, Topic>,
     messages: VecDeque<Message>,
+    retained: BTreeMap<String, Message>,
 }
 
 #[derive(Clone, Serialize)]
@@ -207,6 +209,7 @@ impl Feed {
             if let Some(oldest) = self.topics.values().min_by_key(|topic| &topic.latest_at) {
                 let path = oldest.path.clone();
                 self.topics.remove(&path);
+                self.retained.remove(&path);
                 self.messages.retain(|message| message.topic != path);
             }
         }
@@ -239,7 +242,7 @@ impl Feed {
         if self.messages.len() == MAX_MESSAGES {
             self.messages.pop_front();
         }
-        self.messages.push_back(Message {
+        let message = Message {
             id: self.total,
             topic: packet.topic,
             received_at,
@@ -249,7 +252,11 @@ impl Feed {
             payload,
             encoding,
             truncated: bytes > MAX_PREVIEW_BYTES,
-        });
+        };
+        if message.retain {
+            self.retained.insert(message.topic.clone(), message.clone());
+        }
+        self.messages.push_back(message);
     }
 
     pub fn topics(&self) -> Vec<Topic> {
@@ -257,12 +264,45 @@ impl Feed {
     }
 
     pub fn history(&self, topic: &str) -> Vec<Message> {
-        self.messages
+        let mut history: Vec<_> = self
+            .messages
             .iter()
             .rev()
             .filter(|message| message.topic == topic)
             .take(60)
             .cloned()
-            .collect()
+            .collect();
+        if let Some(retained) = self.retained.get(topic) {
+            if !history.iter().any(|message| message.id == retained.id) {
+                history.truncate(59);
+                history.push(retained.clone());
+            }
+        }
+        history
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_replay_remains_in_history_after_live_messages_fill_it() {
+        let topic = "test/retained";
+        let mut feed = Feed::default();
+        let mut replay = rumqttc::Publish::new(topic, QoS::AtLeastOnce, "stored");
+        replay.retain = true;
+        feed.record(replay);
+        assert_eq!(feed.history(topic).len(), 1);
+
+        for _ in 0..MAX_MESSAGES {
+            feed.record(rumqttc::Publish::new(topic, QoS::AtLeastOnce, "live"));
+        }
+
+        let history = feed.history(topic);
+        assert_eq!(history.len(), 60);
+        assert_eq!(history[0].payload, "live");
+        assert_eq!(history.last().unwrap().payload, "stored");
+        assert!(history.last().unwrap().retain);
     }
 }

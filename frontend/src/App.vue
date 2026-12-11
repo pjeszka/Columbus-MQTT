@@ -15,9 +15,13 @@ const apiError = ref('')
 const activeId = ref('')
 const topicPath = ref('')
 const filterText = ref('')
-const closed = ref(new Set())
+const expanded = ref(new Set())
 const history = ref([])
 const picked = ref(null)
+const retainedMessage = computed(() => history.value.find(message => message.retain))
+const historyRows = computed(() => retainedMessage.value
+  ? [retainedMessage.value, ...history.value.filter(message => message.id !== retainedMessage.value.id)]
+  : history.value)
 const raw = ref(false)
 const copyStatus = ref('')
 const composerTopic = ref('')
@@ -285,7 +289,7 @@ function selectBroker(id) {
   if (id === activeId.value) return
   activeId.value = id
   filterText.value = ''
-  closed.value = new Set()
+  expanded.value = new Set()
   selectTopic('')
   const broker = brokers.value.find(item => item.id === id)
   const demo = broker?.name === 'Local Mosquitto'
@@ -307,8 +311,8 @@ watch([activeId, topicPath], () => {
 })
 
 function toggle(path) {
-  if (closed.value.has(path)) closed.value.delete(path)
-  else closed.value.add(path)
+  if (expanded.value.has(path)) expanded.value.delete(path)
+  else expanded.value.add(path)
 }
 
 async function openSettings(broker = null) {
@@ -507,7 +511,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
         <div v-if="!tree.length" class="side-empty">{{ query ? 'No topics match your filter.' : 'Topics appear as messages arrive.' }}</div>
         <ul v-else class="tree">
           <TopicNode v-for="node in tree" :key="node.path" :node="node" :selected="topicPath"
-            :closed="closed" :filtering="Boolean(query)" @select="chooseTopic" @toggle="toggle" />
+            :expanded="expanded" :filtering="Boolean(query)" @select="chooseTopic" @toggle="toggle" />
         </ul>
       </section>
     </aside>
@@ -551,11 +555,11 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
           <div v-if="history.length" class="message-grid" :data-panel="mobilePanel" :style="{ '--history-size': `${historySize}%` }">
             <div id="message-history" class="history-list" aria-label="Recent messages">
               <div class="history-heading"><span>Received</span><span>Payload</span><span>QoS</span></div>
-              <button v-for="message in history" :key="message.id" type="button" class="message-row"
+              <button v-for="message in historyRows" :key="message.id" type="button" class="message-row"
                 :aria-pressed="currentMessage?.id === message.id"
                 @click="inspectMessage(message.id)">
                 <time :datetime="message.received_at" :title="new Date(message.received_at).toLocaleString()">{{ timestamp(message.received_at) }}</time>
-                <span>{{ summary(message) }}</span>
+                <span><strong v-if="message.retain" class="retained-label">Retained · </strong>{{ summary(message) }}</span>
                 <small>{{ message.qos }}</small>
               </button>
             </div>
