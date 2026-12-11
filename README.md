@@ -16,7 +16,9 @@ cd Columbus-MQTT
 
 Enter an available port such as `8090` when prompted, or press Enter for `18088`. The script saves your port as `UI_PORT` in `.env` and runs `docker compose up -d --build --wait`. To set the port manually, add `UI_PORT=8090` to `.env` and run the same Compose command.
 
-The UI listens on server loopback by default. From your computer, run `ssh -N -L 8090:127.0.0.1:8090 user@server` and open [http://127.0.0.1:8090/](http://127.0.0.1:8090/). To access the UI directly on a trusted network, add `UI_BIND_ADDRESS=0.0.0.0` to `.env` before starting Compose and open `http://<server-address>:8090/`. Anyone who can reach the UI can use its broker connections, so restrict the port to trusted clients.
+The UI listens on all IPv4 interfaces by default. From another computer, open `http://<server-address>:8090/`, replacing `8090` with the selected port. Anyone who can reach the UI can use its broker connections, so restrict the port to trusted clients.
+
+For loopback-only access, set `UI_BIND_ADDRESS=127.0.0.1` in `.env` and rerun Compose. To reach that setup remotely, run `ssh -N -L 8090:127.0.0.1:8090 user@server` and open [http://127.0.0.1:8090/](http://127.0.0.1:8090/).
 
 ### Run from an existing checkout
 
