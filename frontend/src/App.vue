@@ -7,7 +7,7 @@ import {
 import TopicNode from './TopicNode.vue'
 import PanelDivider from './PanelDivider.vue'
 import PayloadCharts from './PayloadCharts.vue'
-import { formatJson, formatLargeJson, jsonTokens } from './jsonPayload.js'
+import { formatJson, formatLargeJson, highlightJsonPage, jsonTokens } from './jsonPayload.js'
 
 const brokers = ref([])
 const initialized = ref(false)
@@ -167,11 +167,13 @@ watch([payloadUrl, () => currentMessage.value?.received_at], () => {
   payloadError.value = ''
   fullPayload.value = null
   payloadPage.value = 0
-}, { flush: 'sync' })
+  if (currentMessage.value?.truncated && currentMessage.value.encoding === 'utf8') {
+    loadFullPayload()
+  }
+})
 watch(raw, () => { payloadPage.value = 0 })
 
 async function loadFullPayload() {
-  picked.value = currentMessage.value.id
   const controller = new AbortController()
   payloadRequest = controller
   payloadLoading.value = true
@@ -217,7 +219,7 @@ const format = computed(() => {
       JSON.parse(message.payload)
       if (raw.value) return { text: message.payload, label: 'JSON' }
       const tokens = formatJson(jsonTokens(message.payload))
-      return { text: tokens.map(token => token.value).join(''), tokens, label: 'JSON' }
+      return { text: tokens.map(token => token.value).join(''), label: 'JSON' }
     } catch { /* Plain-text payload. */ }
   }
   return { text: message.payload, label: 'Text' }
@@ -225,11 +227,14 @@ const format = computed(() => {
 
 const payloadPages = computed(() => Math.max(1, Math.ceil(format.value.text.length / payloadPageSize)))
 const renderedPayload = computed(() => {
-  const text = format.value.text
+  const { text, label } = format.value
   const start = payloadPage.value * payloadPageSize
   const end = start + payloadPageSize
   const splitsPair = position => /[\uDC00-\uDFFF]/.test(text[position] ?? '')
-  return text.slice(start + Number(splitsPair(start)), end + Number(splitsPair(end)))
+  const from = start + Number(splitsPair(start))
+  const to = end + Number(splitsPair(end))
+  if (label === 'JSON' && (!raw.value || fullPayload.value !== null)) return highlightJsonPage(text, from, to)
+  return [{ value: text.slice(from, to), type: 'text' }]
 })
 
 const phaseLabel = {
@@ -650,17 +655,18 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
                 <div class="payload-stats"><span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span></div>
                 <div class="inspect-actions">
                   <button v-if="format.label === 'JSON' && format.formattable !== false" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
-                  <button v-if="currentMessage.truncated && currentMessage.encoding === 'utf8' && fullPayload === null" type="button"
-                    class="text-button" :disabled="payloadLoading" @click="loadFullPayload">{{ payloadLoading ? 'Loading…' : 'Load full payload' }}</button>
+                  <button v-if="payloadError && currentMessage.encoding === 'utf8'" type="button"
+                    class="text-button" @click="loadFullPayload">Retry full payload</button>
                   <a v-if="currentMessage.truncated" class="text-button" :href="payloadUrl" download>Download</a>
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
                 </div>
               </div>
               <div ref="payloadScroll" class="inspector-content">
-              <pre :key="payloadPage" class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ renderedPayload || 'Empty payload' }}</template></pre>
+                <pre :key="payloadPage" class="payload-code" tabindex="0" aria-label="Message payload"><code><span v-for="(token, index) in renderedPayload" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-if="!format.text">Empty payload</template></pre>
               </div>
               <div v-if="currentMessage.retain || (currentMessage.truncated && fullPayload === null) || payloadPages > 1 || payloadError || copyStatus || picked !== null" class="message-meta">
-                <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated && fullPayload === null">Preview truncated</span>
+                <span v-if="currentMessage.retain">Retained</span><span v-if="payloadLoading" role="status">Loading full payload…</span>
+                <span v-else-if="currentMessage.truncated && fullPayload === null && !payloadError">Binary preview</span>
                 <span v-if="payloadError" role="alert">{{ payloadError }}</span>
                 <template v-if="payloadPages > 1">
                   <button type="button" class="text-button" :disabled="payloadPage === 0" @click="payloadPage--">Previous</button>

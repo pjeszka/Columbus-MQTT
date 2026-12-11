@@ -65,3 +65,35 @@ export function formatLargeJson(text) {
     }
   }).replace(/([\[{])\n[ \t]*\n([ \t]*[}\]])/g, '$1$2')
 }
+
+// Scan from the document start so a page beginning inside a string keeps its color.
+export function highlightJsonPage(text, start, end) {
+  const spans = []
+  function add(from, to, type) {
+    const value = text.slice(Math.max(from, start), Math.min(to, end))
+    if (!value) return
+    const last = spans.at(-1)
+    if (last?.type === type) last.value += value
+    else spans.push({ value, type })
+  }
+
+  let previous = start
+  const tokens = /"(?:[^"\\]|\\.)*"|[{}\[\]:,]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/gs
+  for (const token of text.matchAll(tokens)) {
+    const from = token.index
+    if (from >= end) break
+    const to = from + token[0].length
+    if (to <= start) continue
+    if (from > previous) add(previous, from, 'space')
+    let type = tokenType(token[0])
+    if (type === 'string') {
+      let next = to
+      while (/\s/.test(text[next] ?? '')) next++
+      if (text[next] === ':') type = 'key'
+    }
+    add(from, to, type)
+    previous = to
+  }
+  if (previous < end) add(previous, end, 'space')
+  return spans
+}
