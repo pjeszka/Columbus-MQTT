@@ -563,6 +563,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
             <div class="inspector">
               <div class="inspector-heading">
                 <div class="heading-label"><Code2 :size="16" /><h4 ref="payloadHeading" tabindex="-1">Payload</h4><span class="format-tag">{{ format.label }}</span></div>
+                <div class="payload-stats"><span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span></div>
                 <div class="inspect-actions">
                   <button v-if="format.label === 'JSON'" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
@@ -571,8 +572,7 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
               <div class="inspector-content">
               <pre class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ format.text || 'Empty payload' }}</template></pre>
               </div>
-              <div class="message-meta">
-                <span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span>
+              <div v-if="currentMessage.retain || currentMessage.truncated || copyStatus || picked !== null" class="message-meta">
                 <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated">Preview truncated</span>
                 <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
                 <button v-if="picked !== null" type="button" class="text-button follow" @click="picked = null">Follow latest</button>

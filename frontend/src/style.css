@@ -277,11 +277,12 @@ i { display: inline-block; flex-shrink: 0; }
 .history-heading :last-child, .message-row small { text-align: center; }
 .message-row { min-height: 33px; background: var(--surface); border: 0; border-bottom: 1px solid var(--subtle-line); color: var(--muted); font: 12px var(--mono); }
 .message-row:hover { background: var(--hover); }
-.message-row[aria-pressed=true] { background: var(--selected); color: var(--success); box-shadow: inset 3px 0 var(--focus); }
+.message-row[aria-pressed=true] { background: var(--selected); color: var(--success); }
 .message-row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .message-row small { font: inherit; }
-.inspector { display: grid; grid-template-rows: 35px minmax(0, 1fr) minmax(32px, auto); min-width: 0; min-height: 0; }
-.inspector-heading { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--tag); background: var(--header); }
+.inspector { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
+.inspector-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 8px; min-height: 35px; padding: 0 8px; border-bottom: 1px solid var(--tag); background: var(--header); }
+.payload-stats { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
 .inspect-actions { display: flex; align-items: center; gap: 4px; }
 .payload-code { margin: 0; min-height: 0; padding: 14px 18px; overflow: auto; color: var(--ink); background: var(--field); font: 14px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .payload-code:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
@@ -494,7 +495,7 @@ i { display: inline-block; flex-shrink: 0; }
   .message-grid[data-panel="history"] .inspector { display: none; }
   .history-list { height: min(43dvh, 270px); }
   .message-row { min-height: 44px; }
-  .inspector { height: auto; min-height: 195px; grid-template-rows: 44px minmax(0, 1fr) minmax(32px, auto); border-top: 0; }
+  .inspector { height: auto; min-height: 195px; grid-template-rows: auto minmax(0, 1fr) auto; border-top: 0; }
   .inspect-actions .icon-button, .inspect-actions .text-button { min-width: 44px; min-height: 44px; }
 
   .form-fields .check { min-height: 44px; }
@@ -581,3 +582,7 @@ i { display: inline-block; flex-shrink: 0; }
 .chart-readings li { display: flex; flex-wrap: wrap; column-gap: 5px; }
 .chart-readings li span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chart-readings time { width: 100%; color: var(--muted); }
+
+:root[data-pointer-focus] :focus,
+:root[data-pointer-focus] .search:focus-within,
+:root[data-pointer-focus] .theme-switch input:focus-visible + .theme-track { outline: none; }
