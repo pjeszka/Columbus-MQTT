@@ -33,7 +33,7 @@ Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configur
 - Broker profiles use MQTT 3.1.1 over TCP or TLS. TLS uses the backend system's trusted certificate authorities. The broker host and port are resolved and reached from the Rust container.
 - Each broker uses its own subscription filter. The default `#` receives regular topics. Use `$SYS/#` in a profile to inspect broker statistics. A topic appears when at least one message has arrived on it.
 - Profiles and their connect/disconnect settings persist in the Compose volume. The workspace shares these profiles with everyone who can reach the UI. Saved broker passwords are stored in the backend volume in an owner-readable file. Keep the workspace behind trusted access controls.
-- Message history is in memory. Each profile tracks up to 512 topics and retains the most recent 256 messages across those topics, with up to 60 shown per selected topic. Payload previews show up to 8 KiB and display binary data as Base64. Incoming MQTT packets can be up to 8 MiB. Open or download larger payloads from the message inspector while they remain in the per-broker 32 MiB full-payload cache.
+- Message history is in memory. Each profile tracks up to 512 topics and keeps the most recent 256 messages across those topics plus each topic’s latest message, with up to 60 shown per selected topic. Payload previews show up to 8 KiB and display binary data as Base64. Incoming MQTT packets can be up to 8 MiB. Open or download larger payloads from the message inspector while they remain in the per-broker 32 MiB full-payload cache.
 
 ## Demo
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -179,6 +179,7 @@ pub struct Feed {
     total: u64,
     topics: BTreeMap<String, Topic>,
     messages: VecDeque<Message>,
+    latest: BTreeMap<String, Message>,
     retained: BTreeMap<String, Message>,
     full_payloads: VecDeque<(u64, Bytes)>,
     full_payload_bytes: usize,
@@ -214,6 +215,7 @@ impl Feed {
             if let Some(oldest) = self.topics.values().min_by_key(|topic| &topic.latest_at) {
                 let path = oldest.path.clone();
                 self.topics.remove(&path);
+                self.latest.remove(&path);
                 self.retained.remove(&path);
                 self.messages.retain(|message| message.topic != path);
             }
@@ -258,6 +260,7 @@ impl Feed {
             encoding,
             truncated: bytes > MAX_PREVIEW_BYTES,
         };
+        self.latest.insert(message.topic.clone(), message.clone());
         if message.retain {
             self.retained.insert(message.topic.clone(), message.clone());
         }
@@ -268,13 +271,31 @@ impl Feed {
     }
 
     fn store_full_payload(&mut self, id: u64, payload: Bytes) {
-        while self.full_payload_bytes + payload.len() > MAX_FULL_PAYLOAD_BYTES
-            || self.full_payloads.len() >= MAX_MESSAGES
-        {
-            let Some((_, oldest)) = self.full_payloads.pop_front() else {
-                return;
-            };
-            self.full_payload_bytes -= oldest.len();
+        let over_limit = |feed: &Self| {
+            feed.full_payload_bytes + payload.len() > MAX_FULL_PAYLOAD_BYTES
+                || feed.full_payloads.len() >= MAX_TOPICS + MAX_MESSAGES
+        };
+        if over_limit(self) {
+            // Prefer discarding older messages from busy topics over the last
+            // message on a quiet topic or the broker's retained replay.
+            let keep: HashSet<_> = self
+                .latest
+                .values()
+                .chain(self.retained.values())
+                .filter(|message| message.truncated)
+                .map(|message| message.id)
+                .collect();
+            while over_limit(self) {
+                let position = self
+                    .full_payloads
+                    .iter()
+                    .position(|(id, _)| !keep.contains(id))
+                    .unwrap_or(0);
+                let Some((_, oldest)) = self.full_payloads.remove(position) else {
+                    return;
+                };
+                self.full_payload_bytes -= oldest.len();
+            }
         }
         self.full_payload_bytes += payload.len();
         self.full_payloads.push_back((id, payload));
@@ -300,6 +321,9 @@ impl Feed {
             .take(60)
             .cloned()
             .collect();
+        if history.is_empty() {
+            history.extend(self.latest.get(topic).cloned());
+        }
         if let Some(retained) = self.retained.get(topic) {
             if !history.iter().any(|message| message.id == retained.id) {
                 history.truncate(59);
@@ -313,6 +337,33 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_topic_keeps_its_latest_order_after_telemetry_overwrites_history() {
+        let mut feed = Feed::default();
+        let topic = "test/agv/order";
+        let order = vec![b'o'; MAX_PREVIEW_BYTES + 128];
+        feed.record(rumqttc::Publish::new(
+            topic,
+            QoS::AtLeastOnce,
+            order.clone(),
+        ));
+
+        let telemetry = vec![b't'; 192 * 1024];
+        for _ in 0..MAX_MESSAGES {
+            feed.record(rumqttc::Publish::new(
+                "test/agv/state",
+                QoS::AtMostOnce,
+                telemetry.clone(),
+            ));
+        }
+
+        let history = feed.history(topic);
+        assert_eq!(history.len(), 1);
+        assert!(history[0].truncated);
+        assert_eq!(feed.full_payload(history[0].id).unwrap().as_ref(), order);
+        assert!(feed.full_payload_bytes <= MAX_FULL_PAYLOAD_BYTES);
+    }
 
     #[test]
     fn large_payload_history_stays_bounded_and_full_bytes_are_retrievable() {
