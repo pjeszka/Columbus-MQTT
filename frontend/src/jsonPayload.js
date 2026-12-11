@@ -40,3 +40,28 @@ export function formatJson(tokens) {
     }
   })
 }
+
+// Keep numeric literals untouched and bound the indentation cost for deeply nested documents.
+export function formatLargeJson(text) {
+  let depth = 0
+  const indent = () => '\n' + '  '.repeat(Math.min(depth, 16))
+  return text.replace(/"(?:[^"\\]|\\.)*"|[{}\[\]:,]|\s+/gs, (part) => {
+    if (/^\s/.test(part)) return ''
+    switch (part) {
+      case '{':
+      case '[':
+        depth += 1
+        return part + indent()
+      case '}':
+      case ']':
+        depth -= 1
+        return indent() + part
+      case ',':
+        return part + indent()
+      case ':':
+        return ': '
+      default:
+        return part
+    }
+  }).replace(/([\[{])\n[ \t]*\n([ \t]*[}\]])/g, '$1$2')
+}

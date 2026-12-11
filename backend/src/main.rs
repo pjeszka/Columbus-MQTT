@@ -375,6 +375,43 @@ async fn history(
     Ok(Json(messages))
 }
 
+async fn full_payload(
+    State(state): State<Shared>,
+    RoutePath((broker_id, message_id)): RoutePath<(Uuid, u64)>,
+) -> Result<Response, ApiError> {
+    let feed = {
+        let workspace = state.lock().unwrap();
+        workspace
+            .brokers
+            .get(&broker_id)
+            .ok_or_else(ApiError::missing)?
+            .feed
+            .clone()
+    };
+    let payload = feed
+        .lock()
+        .unwrap()
+        .full_payload(message_id)
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::GONE,
+                "The full payload has expired from memory.".into(),
+            )
+        })?;
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "application/octet-stream"),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=payload.bin",
+            ),
+            (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        payload,
+    )
+        .into_response())
+}
+
 #[derive(Deserialize)]
 struct Publication {
     topic: String,
@@ -442,6 +479,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/brokers/{id}", axum::routing::put(edit).delete(remove))
         .route("/brokers/{id}/enabled", post(connect))
         .route("/brokers/{id}/history", get(history))
+        .route(
+            "/brokers/{id}/messages/{message_id}/payload",
+            get(full_payload),
+        )
         .route("/brokers/{id}/publish", post(publish))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))

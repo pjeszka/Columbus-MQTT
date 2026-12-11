@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use chrono::{SecondsFormat, Utc};
 use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS, SubscribeReasonCode, Transport};
@@ -16,6 +17,8 @@ use crate::Profile;
 const MAX_TOPICS: usize = 512;
 const MAX_MESSAGES: usize = 256;
 const MAX_PREVIEW_BYTES: usize = 8192;
+const MAX_INCOMING_PACKET_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FULL_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PACKET_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Serialize)]
@@ -118,7 +121,7 @@ fn start(
         profile.port,
     );
     options.set_keep_alive(Duration::from_secs(20));
-    options.set_max_packet_size(MAX_PACKET_BYTES, MAX_PACKET_BYTES);
+    options.set_max_packet_size(MAX_INCOMING_PACKET_BYTES, MAX_PACKET_BYTES);
     if let Some(username) = &profile.username {
         options.set_credentials(username, profile.password.as_deref().unwrap_or_default());
     }
@@ -177,6 +180,8 @@ pub struct Feed {
     topics: BTreeMap<String, Topic>,
     messages: VecDeque<Message>,
     retained: BTreeMap<String, Message>,
+    full_payloads: VecDeque<(u64, Bytes)>,
+    full_payload_bytes: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -256,7 +261,30 @@ impl Feed {
         if message.retain {
             self.retained.insert(message.topic.clone(), message.clone());
         }
+        if message.truncated {
+            self.store_full_payload(message.id, packet.payload);
+        }
         self.messages.push_back(message);
+    }
+
+    fn store_full_payload(&mut self, id: u64, payload: Bytes) {
+        while self.full_payload_bytes + payload.len() > MAX_FULL_PAYLOAD_BYTES
+            || self.full_payloads.len() >= MAX_MESSAGES
+        {
+            let Some((_, oldest)) = self.full_payloads.pop_front() else {
+                return;
+            };
+            self.full_payload_bytes -= oldest.len();
+        }
+        self.full_payload_bytes += payload.len();
+        self.full_payloads.push_back((id, payload));
+    }
+
+    pub fn full_payload(&self, id: u64) -> Option<Bytes> {
+        self.full_payloads
+            .iter()
+            .find(|(message_id, _)| *message_id == id)
+            .map(|(_, payload)| payload.clone())
     }
 
     pub fn topics(&self) -> Vec<Topic> {
@@ -285,6 +313,26 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_payload_history_stays_bounded_and_full_bytes_are_retrievable() {
+        let mut feed = Feed::default();
+        let topic = "test/large";
+        let payload = vec![b'x'; MAX_INCOMING_PACKET_BYTES - 1024];
+        for _ in 0..5 {
+            feed.record(rumqttc::Publish::new(
+                topic,
+                QoS::AtLeastOnce,
+                payload.clone(),
+            ));
+        }
+        let history = feed.history(topic);
+        assert!(history[0].truncated);
+        assert_eq!(history[0].payload.len(), MAX_PREVIEW_BYTES);
+        assert_eq!(feed.full_payload(history[0].id).unwrap().as_ref(), payload);
+        assert!(feed.full_payload(history[4].id).is_none());
+        assert!(feed.full_payload_bytes <= MAX_FULL_PAYLOAD_BYTES);
+    }
 
     #[test]
     fn retained_replay_remains_in_history_after_live_messages_fill_it() {

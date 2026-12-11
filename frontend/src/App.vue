@@ -7,7 +7,7 @@ import {
 import TopicNode from './TopicNode.vue'
 import PanelDivider from './PanelDivider.vue'
 import PayloadCharts from './PayloadCharts.vue'
-import { formatJson, jsonTokens } from './jsonPayload.js'
+import { formatJson, formatLargeJson, jsonTokens } from './jsonPayload.js'
 
 const brokers = ref([])
 const initialized = ref(false)
@@ -149,7 +149,66 @@ const tree = computed(() => {
   return root.children
 })
 
+const fullPayload = ref(null)
+const payloadPage = ref(0)
+const payloadScroll = ref(null)
+watch(payloadPage, () => { if (payloadScroll.value) payloadScroll.value.scrollTop = 0 })
+const payloadLoading = ref(false)
+const payloadError = ref('')
+const payloadPageSize = 24 * 1024
+let payloadRequest
+const payloadUrl = computed(() => currentMessage.value
+  ? `/api/brokers/${activeId.value}/messages/${currentMessage.value.id}/payload`
+  : '')
+watch([payloadUrl, () => currentMessage.value?.received_at], () => {
+  payloadRequest?.abort()
+  payloadRequest = null
+  payloadLoading.value = false
+  payloadError.value = ''
+  fullPayload.value = null
+  payloadPage.value = 0
+}, { flush: 'sync' })
+watch(raw, () => { payloadPage.value = 0 })
+
+async function loadFullPayload() {
+  picked.value = currentMessage.value.id
+  const controller = new AbortController()
+  payloadRequest = controller
+  payloadLoading.value = true
+  payloadError.value = ''
+  try {
+    const response = await fetch(payloadUrl.value, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]),
+    })
+    if (!response.ok) throw new Error(response.status === 410 ? 'The full payload has expired from memory.' : 'Could not load the full payload.')
+    const text = await response.text()
+    if (!controller.signal.aborted) fullPayload.value = text
+  } catch (error) {
+    if (!controller.signal.aborted) payloadError.value = error.message
+  } finally {
+    if (payloadRequest === controller) {
+      payloadRequest = null
+      payloadLoading.value = false
+    }
+  }
+}
+
+const fullFormatted = computed(() => {
+  const text = fullPayload.value
+  if (text === null) return null
+  try {
+    JSON.parse(text)
+  } catch {
+    return { text, label: 'Text' }
+  }
+  const formattable = text.length <= 512 * 1024
+  return { text: formattable ? formatLargeJson(text) : text, label: 'JSON', formattable }
+})
+
 const format = computed(() => {
+  if (fullFormatted.value) {
+    return raw.value ? { ...fullFormatted.value, text: fullPayload.value } : fullFormatted.value
+  }
   const message = currentMessage.value
   if (!message) return { text: '', label: '' }
   if (message.encoding === 'base64') return { text: message.payload, label: 'Base64' }
@@ -162,6 +221,15 @@ const format = computed(() => {
     } catch { /* Plain-text payload. */ }
   }
   return { text: message.payload, label: 'Text' }
+})
+
+const payloadPages = computed(() => Math.max(1, Math.ceil(format.value.text.length / payloadPageSize)))
+const renderedPayload = computed(() => {
+  const text = format.value.text
+  const start = payloadPage.value * payloadPageSize
+  const end = start + payloadPageSize
+  const splitsPair = position => /[\uDC00-\uDFFF]/.test(text[position] ?? '')
+  return text.slice(start + Number(splitsPair(start)), end + Number(splitsPair(end)))
 })
 
 const phaseLabel = {
@@ -445,6 +513,18 @@ async function copyPayload() {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(format.value.text)
     } else {
+      if (payloadPages.value > 1) {
+        const field = document.createElement('textarea')
+        field.value = format.value.text
+        field.style.cssText = 'position:fixed;opacity:0'
+        document.body.append(field)
+        try {
+          field.select()
+          if (!document.execCommand('copy')) throw new Error('Copy unavailable')
+        } finally { field.remove() }
+        copyStatus.value = 'Copied'
+        return
+      }
       const selection = window.getSelection()
       const range = document.createRange()
       range.selectNodeContents(document.querySelector('.payload-code'))
@@ -569,15 +649,24 @@ watch(() => currentMessage.value?.id, () => { copyStatus.value = '' })
                 <div class="heading-label"><Code2 :size="16" /><h4 ref="payloadHeading" tabindex="-1">Payload</h4><span class="format-tag">{{ format.label }}</span></div>
                 <div class="payload-stats"><span>{{ currentMessage.bytes.toLocaleString() }} B</span><span>QoS {{ currentMessage.qos }}</span></div>
                 <div class="inspect-actions">
-                  <button v-if="format.label === 'JSON'" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
+                  <button v-if="format.label === 'JSON' && format.formattable !== false" type="button" class="text-button" @click="raw = !raw">{{ raw ? 'Format' : 'Raw' }}</button>
+                  <button v-if="currentMessage.truncated && currentMessage.encoding === 'utf8' && fullPayload === null" type="button"
+                    class="text-button" :disabled="payloadLoading" @click="loadFullPayload">{{ payloadLoading ? 'Loading…' : 'Load full payload' }}</button>
+                  <a v-if="currentMessage.truncated" class="text-button" :href="payloadUrl" download>Download</a>
                   <button type="button" class="icon-button" aria-label="Copy payload" @click="copyPayload"><Copy :size="15" /></button>
                 </div>
               </div>
-              <div class="inspector-content">
-              <pre class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ format.text || 'Empty payload' }}</template></pre>
+              <div ref="payloadScroll" class="inspector-content">
+              <pre :key="payloadPage" class="payload-code" tabindex="0" aria-label="Message payload"><code v-if="format.tokens"><span v-for="(token, index) in format.tokens" :key="index" :class="`json-${token.type}`">{{ token.value }}</span></code><template v-else>{{ renderedPayload || 'Empty payload' }}</template></pre>
               </div>
-              <div v-if="currentMessage.retain || currentMessage.truncated || copyStatus || picked !== null" class="message-meta">
-                <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated">Preview truncated</span>
+              <div v-if="currentMessage.retain || (currentMessage.truncated && fullPayload === null) || payloadPages > 1 || payloadError || copyStatus || picked !== null" class="message-meta">
+                <span v-if="currentMessage.retain">Retained</span><span v-if="currentMessage.truncated && fullPayload === null">Preview truncated</span>
+                <span v-if="payloadError" role="alert">{{ payloadError }}</span>
+                <template v-if="payloadPages > 1">
+                  <button type="button" class="text-button" :disabled="payloadPage === 0" @click="payloadPage--">Previous</button>
+                  <span>Page {{ payloadPage + 1 }} / {{ payloadPages }}</span>
+                  <button type="button" class="text-button" :disabled="payloadPage + 1 >= payloadPages" @click="payloadPage++">Next</button>
+                </template>
                 <span v-if="copyStatus" role="status">{{ copyStatus }}</span>
                 <button v-if="picked !== null" type="button" class="text-button follow" @click="picked = null">Follow latest</button>
               </div>
