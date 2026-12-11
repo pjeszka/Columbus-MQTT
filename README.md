@@ -2,7 +2,7 @@
 
 Columbus MQTT is a Vue workspace backed by a Rust MQTT client. Save broker profiles, browse each connected broker's topic tree, inspect incoming payloads, and publish messages with QoS and retain settings.
 
-## Run the demo
+## Install
 
 ### Install on a server
 
@@ -24,9 +24,7 @@ The UI listens on server loopback by default. From your computer, run `ssh -N -L
 docker compose up -d --build --wait
 ```
 
-Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configured in `.env`.
-
-**Local Mosquitto** is created and connected on the first start. The separate publisher sends retained telemetry under `campus/#` every four seconds. Select `campus/greenhouse/temperature` to see live JSON. To try publishing, enter `campus/demo/hello`, enter a payload, and click **Publish**. The topic will appear in the tree. For another connection to the demo broker, use host `mqtt`, port `1883`, and leave authentication blank.
+Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configured in `.env`. The app starts on its own. Add your MQTT broker in the app to get started.
 
 ## Connection and data behavior
 
@@ -34,4 +32,23 @@ Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configur
 - Each broker uses its own subscription filter. The default `#` receives regular topics. Use `$SYS/#` in a profile to inspect broker statistics. A topic appears when at least one message has arrived on it.
 - Profiles and their connect/disconnect settings persist in the Compose volume. The workspace shares these profiles with everyone who can reach the UI. Saved broker passwords are stored in the backend volume in an owner-readable file. Keep the workspace behind trusted access controls.
 - Message history is in memory. Each profile tracks up to 512 topics and retains the most recent 256 messages across those topics, with up to 60 shown per selected topic. Payload previews show up to 8 KiB and display binary data as Base64.
-- The demo broker is reachable only from the Compose network. Compose publishes only the web app.
+
+## Demo
+
+From the checkout, run:
+
+```sh
+./install-demo.sh
+```
+
+This starts a separate Compose project with the app, Mosquitto, and a sample publisher. Its port and broker profiles are separate from the standard installation. Choose a different port if the standard installation is already running. The demo broker is reachable only inside the demo Compose network.
+
+**Local Mosquitto** is created and connected on the first start. The separate publisher sends retained telemetry under `campus/#` every four seconds. Select `campus/greenhouse/temperature` to see live JSON. To try publishing, enter `campus/demo/hello`, enter a payload, and click **Publish**. The topic will appear in the tree. For another connection to the demo broker, use host `mqtt`, port `1883`, and leave authentication blank.
+
+To stop the demo while keeping its profiles, run:
+
+```sh
+docker compose --env-file .env.demo -p columbus-mqtt-demo -f compose.yaml -f compose.demo.yaml down
+```
+
+If an older installation started Mosquitto and the publisher under the standard project, stop those existing containers once with `docker compose -f compose.yaml -f compose.demo.yaml stop mqtt publisher`.

@@ -1,0 +1,29 @@
+services:
+  app:
+    environment:
+      MQTT_DEMO_HOST: mqtt
+    depends_on:
+      mqtt:
+        condition: service_healthy
+  mqtt:
+    build:
+      context: .
+      target: demo-broker
+    init: true
+    stop_grace_period: 3s
+    healthcheck:
+      test: ["CMD", "mosquitto_sub", "-h", "127.0.0.1", "-t", "campus/#", "-E", "-W", "3"]
+      interval: 5s
+      timeout: 4s
+      retries: 5
+    restart: unless-stopped
+  publisher:
+    build:
+      context: .
+      target: demo-publisher
+    environment:
+      MQTT_HOST: mqtt
+    depends_on:
+      mqtt:
+        condition: service_healthy
+    restart: unless-stopped
