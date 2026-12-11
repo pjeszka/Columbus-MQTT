@@ -24,7 +24,7 @@ The UI listens on server loopback by default. From your computer, run `ssh -N -L
 docker compose up -d --build --wait
 ```
 
-Open [the local workspace](http://127.0.0.1:18088/). On the Acer, use [the Tailscale preview](http://100.125.162.2:18088/). The Dockge deployment uses `/srv/cezar/stacks/columbus-mqtt/compose.yaml`.
+Open [http://127.0.0.1:18088/](http://127.0.0.1:18088/) or use the port configured in `.env`.
 
 **Local Mosquitto** is created and connected on the first start. The separate publisher sends retained telemetry under `campus/#` every four seconds. Select `campus/greenhouse/temperature` to see live JSON. To try publishing, enter `campus/demo/hello`, enter a payload, and click **Publish**. The topic will appear in the tree. For another connection to the demo broker, use host `mqtt`, port `1883`, and leave authentication blank.
 
