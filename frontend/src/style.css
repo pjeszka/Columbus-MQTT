@@ -305,7 +305,6 @@ i { display: inline-block; flex-shrink: 0; }
   align-items: end;
 }
 .publish-payload { grid-column: 1 / -1; }
-.publish-inputs textarea { min-height: 58px; }
 .form-fields label { display: grid; gap: 5px; font-size: 14px; font-weight: 640; color: var(--ink); min-width: 0; }
 .form-fields input:not([type=checkbox]), .form-fields select, .form-fields textarea {
   width: 100%;
@@ -431,6 +430,10 @@ i { display: inline-block; flex-shrink: 0; }
   .workspace-panes { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
   .message-card { flex: 1 0 181px; min-height: 0; }
   .publish-pane { flex: 0 0 var(--publish-size); min-height: 115px; overflow: auto; }
+  .publish-pane form { display: flex; flex-direction: column; height: 100%; }
+  .publish-pane .publish-inputs { flex: 1 0 auto; grid-template-rows: auto minmax(min-content, 1fr); }
+  .publish-pane .publish-payload { align-self: stretch; grid-template-rows: auto minmax(58px, 1fr); }
+  .publish-pane .publish-payload textarea { min-height: 58px; resize: none; }
   .payload-charts { flex: 0 0 var(--charts-size); min-height: 105px; }
   .message-grid { flex: 1; min-height: 0; grid-template-columns: clamp(147px, var(--history-size), 70%) 9px minmax(0, 1fr); }
   .panel-divider { display: grid; place-items: center; background: var(--canvas); cursor: col-resize; touch-action: none; }
