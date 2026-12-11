@@ -9,7 +9,7 @@ Columbus MQTT is a Vue workspace backed by a Rust MQTT client. Save broker profi
 With Git, Docker Engine, and Docker Compose installed, run:
 
 ```sh
-git clone --branch deployment https://github.com/pjeszka/Columbus-MQTT.git
+git clone https://github.com/pjeszka/Columbus-MQTT.git
 cd Columbus-MQTT
 ./install.sh
 ```
